@@ -24,3 +24,16 @@ comparison metric.
 - Median: throughput = 138 tx/s, p50 = 6.86 ms, p95 = 9.70 ms, p99 = 12.72 ms
 - Notes: schema has CHECK, UNIQUE, and FK constraints, plus two indexes on
   `entries`. This is the baseline ("before") for the triggers introduced on day 3.
+
+
+## 2. Write path with integrity triggers
+
+- Command: `uv run python bench/write_path_baseline.py 2000`
+- Commit: `f8494fe`
+- Change vs baseline: immutability triggers (BEFORE UPDATE/DELETE/TRUNCATE) and a deferred constraint trigger checking that entries of a transfer sum to zero.
+- Run 1: throughput = 150 tx/s, p50 = 6.35 ms, p95 = 8.99 ms, p99 = 11.12 ms
+- Run 2: throughput = 144 tx/s, p50 = 6.58 ms, p95 = 9.37 ms, p99 = 11.99 ms
+- Run 3: throughput = 155 tx/s, p50 = 6.16 ms, p95 = 8.64 ms, p99 = 11.20 ms
+- Median: throughput = 150 tx/s, p50 = 6.35 ms, p95 = 8.99 ms, p99 = 11.20 ms
+- Delta vs section 1: throughput +8.70%, p95 -7.32% (-0.71 ms)
+- Notes: sequential, one connection. The zero-sum trigger runs once per entry (two per transfer) at COMMIT.
