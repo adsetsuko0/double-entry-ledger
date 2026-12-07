@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncpg
 import pytest
 
-from tests.helpers import make_account, make_client, make_transfer
+from tests.helpers import make_account, make_client, make_entry, make_transfer
 
 
 async def test_regular_account_cannot_go_negative(
@@ -83,3 +83,13 @@ async def test_unknown_transfer_kind_rejected(
     client_id = await make_client(conn)
     with pytest.raises(asyncpg.CheckViolationError):
         await make_transfer(conn, client_id, kind="gift")
+
+
+async def test_entry_currency_must_match_account(
+    conn: asyncpg.Connection[asyncpg.Record],
+) -> None:
+    client_id = await make_client(conn)
+    account_id = await make_account(conn, client_id, currency="USD")
+    transfer_id = await make_transfer(conn, client_id)
+    with pytest.raises(asyncpg.ForeignKeyViolationError):
+        await make_entry(conn, transfer_id, account_id, 100, currency="EUR")

@@ -37,3 +37,65 @@ comparison metric.
 - Median: throughput = 150 tx/s, p50 = 6.35 ms, p95 = 8.99 ms, p99 = 11.20 ms
 - Delta vs section 1: throughput +8.70%, p95 -7.32% (-0.71 ms)
 - Notes: sequential, one connection. The zero-sum trigger runs once per entry (two per transfer) at COMMIT.
+
+
+## 3. Currency consistency constraint
+
+**Change:** Added a composite foreign key to ensure that each entry's currency matches the currency of its account.
+
+**Benchmark:** 3 runs, 2,000 transactions per run.
+
+### Results
+
+- Run 1: 154 tx/s, p50 6.06 ms, p95 9.58 ms, p99 13.88 ms
+- Run 2: 154 tx/s, p50 5.95 ms, p95 8.86 ms, p99 14.58 ms
+- Run 3: 149 tx/s, p50 6.18 ms, p95 9.69 ms, p99 16.21 ms
+
+**Median:**
+- Throughput: 154 tx/s
+- p50: 6.06 ms
+- p95: 9.58 ms
+- p99: 14.58 ms
+
+### Delta vs. section 1 (initial baseline)
+
+- Throughput: +11.59%
+- p50: -11.66%
+- p95: -1.24%
+- p99: +14.62%
+
+### Delta vs. section 2 (integrity triggers)
+
+- Throughput: +2.67%
+- p50: -4.57%
+- p95: +6.67%
+- p99: +30.18%
+
+### Notes
+
+The currency consistency constraint adds a database-level guarantee that an entry cannot reference an account with a different currency.
+
+Throughput and median latency remain close to the previous benchmark. However, p95 and especially p99 latency are higher than in section 2. These results alone do not establish that the constraint caused the increase; benchmark variability and system load may also affect tail latency.
+
+
+## 4. Account statement query on 1M entries (EXPLAIN ANALYZE)
+
+- Data: 500k transfers, 1M entries, one account with 500k entries (`bench/seed_entries.sql`).
+- Query plan script: `bench/explain_statement.sql`.
+
+### Results
+
+- A. First page (account_id index): 0.148 ms. `Index Scan Backward` using `entries_pkey`; 49 rows removed by filter.
+- B. OFFSET 400000: 286.405 ms. `Index Scan Backward` using `entries_pkey`; 400,050 rows scanned, 400,049 removed by filter.
+- C. Keyset `id < 200000` (account_id index): 0.125 ms. `Index Scan Backward` using `entries_pkey`; 50 rows removed by filter.
+- D. Keyset without account_id index: 0.084 ms. PostgreSQL still used `Index Scan Backward` on `entries_pkey`; 50 rows removed by filter. No sequential scan occurred.
+
+### Conclusion
+
+The OFFSET query becomes significantly more expensive on deep pages because PostgreSQL must walk through and discard a large number of rows before returning the requested page.
+
+Keyset pagination using an indexed ID boundary avoids this large scan and keeps execution time low in this test.
+
+Dropping the account_id index did not cause a sequential scan: PostgreSQL used the primary key index and applied `account_id` as a filter. This is possible because the keyset condition restricts the ID range.
+
+The results demonstrate the importance of query shape and index selection. They do not prove that the account_id index is unnecessary for all statement queries, especially when querying older ranges or accounts with different data distributions.

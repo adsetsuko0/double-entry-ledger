@@ -31,13 +31,15 @@ async def test_unbalanced_transfer_rejected(conn: Conn) -> None:
 
 async def test_sum_is_checked_per_currency(conn: Conn) -> None:
     client_id = await make_client(conn)
-    a = await make_account(conn, client_id)
-    b = await make_account(conn, client_id)
+    account_usd = await make_account(conn, client_id, currency="USD")
+    account_eur = await make_account(conn, client_id, currency="EUR")
     transfer_id = await make_transfer(conn, client_id)
-    await make_entry(conn, transfer_id, a, -100, currency="USD")
-    await make_entry(conn, transfer_id, b, 100, currency="EUR")
+
+    await make_entry(conn, transfer_id, account_usd, -100, currency="USD")
+    await make_entry(conn, transfer_id, account_eur, 100, currency="EUR")
+
     with pytest.raises(asyncpg.CheckViolationError):
-        await conn.execute(CHECK_NOW)
+        await conn.execute("SET CONSTRAINTS entries_zero_sum IMMEDIATE")
 
 
 async def test_entry_cannot_be_updated(conn: Conn) -> None:
