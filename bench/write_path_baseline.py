@@ -27,10 +27,13 @@ async def main(n: int) -> None:
     if "localhost" not in DSN and "127.0.0.1" not in DSN:
         raise SystemExit(f"Refusing to TRUNCATE non-local database: {DSN}")
     try:
+        # Triggers are disabled only for the cleanup, never during measurement
+        await conn.execute("SET session_replication_role = replica")
         await conn.execute(
             "TRUNCATE entries, transfers, idempotency_keys, accounts, api_clients "
             "RESTART IDENTITY CASCADE"
         )
+        await conn.execute("SET session_replication_role = DEFAULT")
         client_id = await conn.fetchval(
             "INSERT INTO api_clients (name, api_key_hash) VALUES ('bench', 'bench') RETURNING id"
         )

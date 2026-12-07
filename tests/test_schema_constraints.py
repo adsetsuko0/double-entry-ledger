@@ -3,50 +3,7 @@ from __future__ import annotations
 import asyncpg
 import pytest
 
-
-async def make_client(conn: asyncpg.Connection[asyncpg.Record]) -> int:
-    return int(
-        await conn.fetchval(
-            "INSERT INTO api_clients (name, api_key_hash) VALUES ('c', 'h') RETURNING id"
-        )
-    )
-
-
-async def make_account(
-    conn: asyncpg.Connection[asyncpg.Record], client_id: int | None, **cols: object
-) -> int:
-    balance = cols.get("balance", 0)
-    allow_negative = cols.get("allow_negative", False)
-    currency = cols.get("currency", "USD")
-    return int(
-        await conn.fetchval(
-            "INSERT INTO accounts (client_id, currency, balance, allow_negative) "
-            "VALUES ($1, $2, $3, $4) RETURNING id",
-            client_id,
-            currency,
-            balance,
-            allow_negative,
-        )
-    )
-
-
-async def make_transfer(
-    conn: asyncpg.Connection[asyncpg.Record],
-    client_id: int,
-    key: str = "k1",
-    kind: str = "transfer",
-    reverses: int | None = None,
-) -> int:
-    return int(
-        await conn.fetchval(
-            "INSERT INTO transfers (client_id, idempotency_key, kind, reverses_transfer_id) "
-            "VALUES ($1, $2, $3, $4) RETURNING id",
-            client_id,
-            key,
-            kind,
-            reverses,
-        )
-    )
+from tests.helpers import make_account, make_client, make_transfer
 
 
 async def test_regular_account_cannot_go_negative(
