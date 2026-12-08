@@ -7,6 +7,11 @@ from collections.abc import AsyncIterator, Iterator
 
 import asyncpg
 import pytest
+from sqlalchemy.ext.asyncio import (
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
 from testcontainers.community.postgres import PostgresContainer
 
 
@@ -36,3 +41,27 @@ async def conn(database_url: str) -> AsyncIterator[asyncpg.Connection[asyncpg.Re
     finally:
         await tx.rollback()
         await connection.close()
+
+
+@pytest.fixture
+async def session(database_url: str) -> AsyncIterator[AsyncSession]:
+    """An SQLAlchemy session rolled back after each test."""
+    engine = create_async_engine(database_url)
+
+    try:
+        async with engine.connect() as connection:
+            transaction = await connection.begin()
+
+            session_factory = async_sessionmaker(
+                bind=connection,
+                expire_on_commit=False,
+                join_transaction_mode="create_savepoint",
+            )
+
+            try:
+                async with session_factory() as db_session:
+                    yield db_session
+            finally:
+                await transaction.rollback()
+    finally:
+        await engine.dispose()
