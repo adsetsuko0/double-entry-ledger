@@ -192,3 +192,112 @@ Dropping `entries_account_id_id_idx` did not change the selected scan type: Post
 A more representative index-selectivity experiment should use many accounts with relatively few entries per account, for example 10,000 accounts with approximately 100 entries each.
 
 This can be revisited when the account statement feature is implemented.
+
+
+
+
+## 5. Concurrent debits: naive vs ordered locking
+
+- Command: `uv run python bench/race_demo.py <naive|locked> 50`
+- Commit: `eda1741`
+- Setup: 50 concurrent transfers of 100 from account A (initial balance: 2,500), all started together behind an `asyncio.Barrier`. A correct run completes exactly 25 transfers and rejects 25.
+
+### Naive implementation
+
+- Locking: none; balances are read and calculated in Python.
+- Runs: 5, identical results in all runs.
+- Accepted: 50; rejected: 0.
+- Final balance of A: 2,400.
+- Sum of entries for A: -5,000.
+- Expected balance of A (initial balance + sum of entries): -2,500.
+- Discrepancy between actual and expected balance: 4,900.
+- Outgoing money recorded beyond the initial balance: 2,500.
+
+### Locked implementation
+
+- Locking: `SELECT ... ORDER BY id FOR UPDATE`.
+- Runs: 5, identical results in all runs.
+- Accepted: 25; rejected: 25.
+- Final balance of A: 0.
+- Expected balance of A: 0.
+- Discrepancy: 0.
+- Outgoing money recorded beyond the initial balance: 0.
+
+### Notes
+
+- The database CHECK constraint prevents negative account balances. Therefore, the naive implementation's failure mode is lost updates, not negative balances.
+- The deferred zero-sum trigger does not detect this inconsistency: each individual transfer is balanced, but the account balance diverges from the sum of its entries.
+- This demonstrates the need for reconciliation between account balances and ledger entries, planned for Stage 4.
+- The naive race is reproducible deterministically in this test setup: the barrier makes all 50 tasks reach the concurrent transfer point before any of them proceeds to write. This is not an occurrence-rate measurement.
+- Ordered row locking serializes access to the accounts and ensures that only transfers with sufficient available funds succeed.
+
+## 6. Service layer vs raw SQL
+
+- Service benchmark command: `uv run python bench/service_transfer.py 2000`
+- Reference benchmark command: `uv run python bench/write_path_baseline.py 2000`
+- Commit: `eda1741`
+- Workload: 2,000 sequential transfers, one transfer at a time, with a new SQLAlchemy session per service-layer transfer.
+- Both benchmarks use the same schema with immutability triggers and the composite currency foreign key.
+
+### Service-layer results
+
+| Run | Throughput | p50 | p95 | p99 |
+|---|---:|---:|---:|---:|
+| 1 | 106 tx/s | 8.64 ms | 13.57 ms | 18.60 ms |
+| 2 | 104 tx/s | 8.82 ms | 13.83 ms | 17.86 ms |
+| 3 | 99 tx/s | 9.42 ms | 14.37 ms | 18.85 ms |
+| Median | 104 tx/s | 8.82 ms | 13.83 ms | 18.60 ms |
+
+### Raw-SQL reference results
+
+| Run | Throughput | p50 | p95 | p99 |
+|---|---:|---:|---:|---:|
+| 1 | 142 tx/s | 6.50 ms | 10.26 ms | 13.32 ms |
+| 2 | 144 tx/s | 6.58 ms | 9.52 ms | 12.50 ms |
+| 3 | 158 tx/s | 6.05 ms | 7.88 ms | 10.24 ms |
+| Median | 144 tx/s | 6.50 ms | 9.52 ms | 12.50 ms |
+
+### Service-layer overhead relative to raw SQL
+
+- Throughput: -27.8%.
+- p50 latency: +35.7%.
+- p95 latency: +45.3%.
+- p99 latency: +48.8%.
+
+### Notes
+
+- This comparison uses the same schema and benchmark session, making it more representative than comparisons with earlier baseline runs.
+- The service layer adds a separate row-locking query (one additional database round trip), session and connection checkout, and SQLAlchemy overhead.
+- These possible sources of overhead were not isolated through profiling, so their individual contributions are unknown.
+- Raw-SQL throughput varied from 142 to 158 tx/s (approximately 11% relative to the median). The third run was noticeably faster than the first two.
+- Despite this variation, the slowest raw-SQL run (142 tx/s) was faster than the fastest service-layer run (106 tx/s). The measured performance difference is consistent across the observed runs, although its exact magnitude should be interpreted with the benchmark variability in mind.
+- This is a sequential benchmark, not a concurrent throughput test.
+
+## 7. Test coverage
+
+- Command: `uv run pytest --cov=ledger --cov-report=term-missing`
+- Commit: `eda1741`
+- Result: 44 tests passed in 12.33 seconds.
+- Total line coverage: 89% (157 statements, 17 missed).
+
+### Files with 100% coverage
+
+- `src/ledger/services/transfers.py`
+- `src/ledger/services/accounts.py`
+- `src/ledger/domain/errors.py`
+- `src/ledger/db/models.py`
+- `src/ledger/api/errors.py`
+- `src/ledger/main.py`
+
+### Files not fully covered
+
+- `src/ledger/config.py`: 0%.
+- `src/ledger/db/session.py`: 0%.
+- `src/ledger/__init__.py`: 50%.
+
+### Notes
+
+- The session and configuration modules are used by the benchmark scripts and are intended for the application runtime, but the current tests create their own database engine and do not directly exercise these modules.
+- The remaining uncovered line in `ledger/__init__.py` belongs to the package initialization stub.
+- Coverage measures executed lines; branch coverage is not enabled.
+- The `bench/` directory is not included in the coverage measurement.
