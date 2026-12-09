@@ -8,6 +8,7 @@ This document records database write-path and query-performance benchmarks for t
 - RAM: approximately 16 GB
 - Host: Windows with Docker Desktop (WSL2)
 - PostgreSQL: 16.14
+- PostgreSQL max_connections: 200 (Docker Compose), 300 (Testcontainers)
 - Python: 3.12.16
 
 Results are specific to this environment. They should be treated as comparative measurements, not universal performance guarantees.
@@ -301,3 +302,61 @@ This can be revisited when the account statement feature is implemented.
 - The remaining uncovered line in `ledger/__init__.py` belongs to the package initialization stub.
 - Coverage measures executed lines; branch coverage is not enabled.
 - The `bench/` directory is not included in the coverage measurement.
+
+
+
+## 8. Concurrency test stability
+
+- Command: `uv run pytest tests/test_concurrency.py --count=<N> -q` (pytest-repeat)
+- Commit: `d95e065`
+- Suite: 6 concurrency tests (50 tests in the whole project, all passing).
+- Session 1, `--count=10`: 60 passed (127.96 s).
+- Session 2, `--count=50`: 300 passed (612.64 s).
+- Session 3, `--count=50`: 248 passed, 1 failed, then stopped with
+  `KeyboardInterrupt` (938.45 s); the run did not complete.
+- Total: 609 executions, 608 passed, 1 failed (0.16%).
+- The failure: `test_ring_of_transfers_does_not_deadlock[19-50]`, `TimeoutError`
+  after the 120 s safety timeout (the test hung; no invariant was violated).
+  Re-running that test alone passed 1 of 1, and with `--count=10` 10 of 10.
+- Root cause: not identified. A real lock cycle would have been reported by
+  PostgreSQL as `DeadlockDetectedError` within about one second, so an
+  infrastructure stall (Docker on WSL2, connection setup) is more likely.
+  Unverified hypothesis: connections are acquired after the barrier, so 90 tasks
+  open connections at the same time from an empty pool.
+- Target "0 failures in 50 runs" was not met in this measurement.
+
+## 9. Concurrent debits at 100 tasks: naive vs ordered locking
+
+- Command: `uv run python bench/race_demo.py <naive|locked> 100`
+- Commit: `d95e065`
+- Setup: 100 concurrent transfers of 100 from account A (initial balance 5,000),
+  started together behind an `asyncio.Barrier`. A correct run accepts exactly 50
+  and rejects 50.
+- Naive (5 runs, identical): 100 accepted, 0 rejected. Final balance of A 4,900,
+  sum of entries -10,000, expected balance -5,000, discrepancy 9,900, outgoing
+  money beyond the initial balance 5,000.
+- Locked (5 runs, identical): 50 accepted, 50 rejected, balance of A 0,
+  discrepancy 0.
+- Notes: results are deterministic because of the barrier; this is a mechanism
+  demonstration, not an occurrence rate. At 50 tasks (section 5) the naive
+  discrepancy was 4,900, at 100 tasks it is 9,900: it grows with concurrency.
+
+## 10. Deadlocks on opposite transfers
+
+- Command: `uv run python bench/deadlock_demo.py <unordered|ordered|service> 20 50`
+- Commit: `d95e065`
+- Setup: 20 account pairs, 50 rounds, each round starts 40 transfers at once
+  (A->B and B->A per pair) behind a barrier; 2,000 transfers per run.
+  `deadlock_timeout` is lowered to 100 ms for the run and restored afterwards.
+  Aborted transfers are not retried.
+- Unordered (locks in argument order), 3 runs: 982, 977 and 995 deadlocks out of
+  2,000. Median 982 (49.1%).
+- Ordered (ascending id, raw SQL), 3 runs: 0, 0, 0 out of 2,000.
+- Service (`services.transfers.transfer`), 3 runs: 0, 0, 0 out of 2,000.
+- Integrity: the sum of balances was identical before and after every run.
+- Interpretation: every pair has its own two accounts and a deadlock aborts one
+  of the two transactions, so about 98% of the 1,000 opposite pairs lost one
+  transfer without ordering.
+- Caveats: simultaneous start via a barrier is a worst case, not a typical
+  traffic rate. The default `deadlock_timeout` (1 s) would raise latency but not
+  the count. A 5-round quick run gave 99 of 200 (49.5%).
