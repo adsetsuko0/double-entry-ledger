@@ -15,7 +15,10 @@ from testcontainers.community.postgres import PostgresContainer
 @pytest.fixture(scope="session")
 def database_url() -> Iterator[str]:
     """Start a real PostgreSQL 16 and apply all migrations once per test run."""
-    with PostgresContainer("postgres:16", driver="asyncpg") as pg:
+    container = PostgresContainer("postgres:16", driver="asyncpg").with_command(
+        "postgres -c max_connections=300"
+    )
+    with container as pg:
         url = pg.get_connection_url()
         subprocess.run(
             [sys.executable, "-m", "alembic", "upgrade", "head"],
@@ -71,6 +74,22 @@ async def session_factory(database_url: str) -> AsyncIterator[async_sessionmaker
     yield async_sessionmaker(engine, expire_on_commit=False)
     async with engine.begin() as connection:
         # Triggers are disabled only for cleanup (TRUNCATE on entries is forbidden).
+        await connection.execute(text("SET LOCAL session_replication_role = replica"))
+        await connection.execute(
+            text(
+                "TRUNCATE entries, transfers, idempotency_keys, accounts, api_clients "
+                "RESTART IDENTITY CASCADE"
+            )
+        )
+    await engine.dispose()
+
+
+@pytest.fixture
+async def concurrent_factory(database_url: str) -> AsyncIterator[async_sessionmaker[AsyncSession]]:
+    """Sessions for parallel tests: the pool is larger than the number of tasks."""
+    engine = create_async_engine(database_url, pool_size=110, max_overflow=0)
+    yield async_sessionmaker(engine, expire_on_commit=False)
+    async with engine.begin() as connection:
         await connection.execute(text("SET LOCAL session_replication_role = replica"))
         await connection.execute(
             text(
