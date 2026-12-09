@@ -127,6 +127,6 @@ if __name__ == "__main__":
     if mode not in ("naive", "locked"):
         raise SystemExit("mode must be 'naive' or 'locked'")
     concurrency = int(sys.argv[2]) if len(sys.argv) > 2 else 50
-    if concurrency > 80:
-        raise SystemExit("concurrency above 80 exceeds PostgreSQL max_connections")
+    if concurrency > 150:
+        raise SystemExit("concurrency above 150 exceeds the configured max_connections")
     asyncio.run(main(mode, concurrency))
