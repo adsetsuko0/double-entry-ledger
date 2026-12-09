@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from collections import Counter
 from collections.abc import Awaitable, Callable, Sequence
 
@@ -85,18 +86,68 @@ def transfer_job(client_id: int, key: str, src: int, dst: int, amount: int) -> J
     return job
 
 
+async def dump_diagnostics(factory: Factory, stages: dict[str, int]) -> None:
+    """Print what PostgreSQL is doing while the parallel jobs are stuck."""
+    async with factory() as session:
+        groups = (
+            await session.execute(
+                text(
+                    "SELECT state, wait_event_type, wait_event, count(*), "
+                    "max(now() - xact_start), min(left(query, 80)) "
+                    "FROM pg_stat_activity "
+                    "WHERE datname = current_database() AND pid <> pg_backend_pid() "
+                    "GROUP BY state, wait_event_type, wait_event ORDER BY count(*) DESC"
+                )
+            )
+        ).all()
+        blocked = (
+            await session.execute(
+                text(
+                    "SELECT count(*) FROM pg_stat_activity "
+                    "WHERE cardinality(pg_blocking_pids(pid)) > 0"
+                )
+            )
+        ).scalar_one()
+        ungranted = (
+            await session.execute(text("SELECT count(*) FROM pg_locks WHERE NOT granted"))
+        ).scalar_one()
+    print("\n=== PARALLEL JOBS STUCK: diagnostics ===")
+    print(f"stages: {stages}")
+    print(f"blocked backends: {blocked}, ungranted locks: {ungranted}")
+    for row in groups:
+        print(
+            f"state={row[0]} wait={row[1]}/{row[2]} "
+            f"count={row[3]} oldest_xact={row[4]} q={row[5]!r}"
+        )
+
+
+async def watchdog(factory: Factory, stages: dict[str, int], delay: float) -> None:
+    await asyncio.sleep(delay)
+    await dump_diagnostics(factory, stages)
+
+
 async def run_parallel(factory: Factory, jobs: Sequence[Job]) -> list[object]:
     """Run all jobs at the same moment. Each job gets its own session and connection."""
-
+    timeout = float(os.environ.get("PARALLEL_TIMEOUT", "120"))
     barrier = asyncio.Barrier(len(jobs))
+    stages = {"started": 0, "at_barrier": 0, "released": 0, "done": 0}
 
     async def run(job: Job) -> object:
+        stages["started"] += 1
         async with factory() as session:
+            stages["at_barrier"] += 1
             await barrier.wait()
-            return await job(session)
+            stages["released"] += 1
+            result = await job(session)
+            stages["done"] += 1
+            return result
 
-    async with asyncio.timeout(120):
-        return await asyncio.gather(*(run(job) for job in jobs), return_exceptions=True)
+    guard = asyncio.create_task(watchdog(factory, stages, max(timeout - 10, 1)))
+    try:
+        async with asyncio.timeout(timeout):
+            return await asyncio.gather(*(run(job) for job in jobs), return_exceptions=True)
+    finally:
+        guard.cancel()
 
 
 def summary(results: Sequence[object]) -> dict[str, int]:
