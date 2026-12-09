@@ -307,24 +307,29 @@ This can be revisited when the account statement feature is implemented.
 
 ## 8. Concurrency test stability
 
-- Command: `uv run pytest tests/test_concurrency.py --count=<N> -q` (pytest-repeat)
-- Commit: `d95e065`
+- Command: `uv run pytest tests/test_concurrency.py --count=<N> -x -q` (pytest-repeat)
+- Commit: `d95e065` (original measurements); diagnostic instrumentation committed separately.
 - Suite: 6 concurrency tests (50 tests in the whole project, all passing).
 - Session 1, `--count=10`: 60 passed (127.96 s).
 - Session 2, `--count=50`: 300 passed (612.64 s).
 - Session 3, `--count=50`: 248 passed, 1 failed, then stopped with
   `KeyboardInterrupt` (938.45 s); the run did not complete.
-- Total: 609 executions, 608 passed, 1 failed (0.16%).
-- The failure: `test_ring_of_transfers_does_not_deadlock[19-50]`, `TimeoutError`
-  after the 120 s safety timeout (the test hung; no invariant was violated).
-  Re-running that test alone passed 1 of 1, and with `--count=10` 10 of 10.
-- Root cause: not identified. A real lock cycle would have been reported by
-  PostgreSQL as `DeadlockDetectedError` within about one second, so an
-  infrastructure stall (Docker on WSL2, connection setup) is more likely.
-  Unverified hypothesis: connections are acquired after the barrier, so 90 tasks
-  open connections at the same time from an empty pool.
-- Target "0 failures in 50 runs" was not met in this measurement.
-- Follow-up after adding the watchdog (it prints stage counters and `pg_stat_activity` before a hung test is cancelled): `PARALLEL_TIMEOUT=40`, `uv run pytest tests/test_concurrency.py --count=50 -x -q`: 300 passed in 778 s, no hang. The failure was not reproduced, the root cause remains unknown and the connection-setup hypothesis is untested. Cumulative: 909 executions of the concurrency suite, 1 failure (0.11%). The target "0 failures in 50 repeats" was met in the follow-up run but not in the earlier session.
+- Original total: 609 executions, 608 passed, 1 failed (0.16%).
+- Original failure: `test_ring_of_transfers_does_not_deadlock[19-50]`,
+  `TimeoutError` after the 120 s safety timeout. The test hung; no invariant
+  was violated. Re-running that test alone passed 1 of 1, and with
+  `--count=10` passed 10 of 10.
+- Diagnostic instrumentation: added a watchdog that captures task stages,
+  `pg_stat_activity`, blocked backends, and ungranted locks 10 seconds before
+  the parallel-test timeout.
+- Follow-up run: `PARALLEL_TIMEOUT=40 uv run pytest tests/test_concurrency.py --count=50 -x -q`:
+  300 passed in 818.72 s (13:38). The hang was not reproduced, and the
+  diagnostic snapshot was not triggered.
+- Root cause: not identified. An infrastructure stall remains a possibility,
+  but the available evidence does not establish its cause.
+- Cumulative: 909 executions, 1 failure (0.11%). The follow-up run had
+  300 successful executions, but this does not prove that the intermittent
+  issue cannot recur.
 
 ## 9. Concurrent debits at 100 tasks: naive vs ordered locking
 
