@@ -360,3 +360,85 @@ This can be revisited when the account statement feature is implemented.
 - Caveats: simultaneous start via a barrier is a worst case, not a typical
   traffic rate. The default `deadlock_timeout` (1 s) would raise latency but not
   the count. A 5-round quick run gave 99 of 200 (49.5%).
+
+
+
+## 11. Property-based tests (Hypothesis)
+
+- Command: `uv run pytest tests/test_properties.py --hypothesis-show-statistics`
+  (profile `thorough`: `HYPOTHESIS_PROFILE=thorough`)
+- Commits: `96dd53d` (round 1), `c4f0944` (round 2, after the fixes below)
+- Test 1 (sequential vs model): 6 regular accounts funded from 2 system accounts
+  (USD and EUR) plus a non-existent id; 1-30 random transfers per example, amounts
+  from -10 to 5,000; in round 2 an amount can also be "the entire balance of the
+  source" or "balance + 1". After every step the service outcome (success or the
+  exact domain error) and all balances are compared with a plain-Python model that
+  uses the same validation order as the service; at the end: ledger invariants and
+  `balance_after` of the latest entry per account.
+- Test 2 (parallel batches): 3-6 funded accounts, 5-40 transfers started at once
+  behind a barrier; final balances are checked against the accepted transfers,
+  plus ledger invariants and `balance_after`.
+- Round 1 (`96dd53d`, profile dev): 50 sequential examples, 0 failing, 4 invalid
+  (7.79 s); 20 parallel examples, 0 failing (4.39 s). Example outcome `ok` appeared
+  in 13 of 54 sequential examples (24.07%): regular accounts started empty, so most
+  examples exercised only rejections.
+- Round 2 (`c4f0944`), profile dev: 50 sequential examples, 0 failing, 3 invalid
+  (9.55 s); 20 parallel examples, 0 failing, 0 invalid (3.55 s). Outcome `ok` in
+  30 of 53 examples (56.60%), `boundary=full` in 14 (26.42%), `boundary=over` in
+  35 (66.04%).
+- Round 2, profile thorough: 300 sequential examples, 0 failing, 5 invalid
+  (64.73 s); 60 parallel examples, 0 failing, 3 invalid (12.68 s). Outcome `ok` in
+  131 of 305 examples (42.95%), `boundary=full` 39.67%, `boundary=over` 39.02%.
+- Bugs found in the service: none. Round 2 ran 50 + 20 examples (dev) and
+  300 + 60 examples (thorough) with 0 failing examples.
+- Notes: event percentages are the share of examples in which the event occurred
+  at least once, not the share of transfers. The parallel test accepts only
+  `InsufficientFunds` and `SameAccountTransfer` as rejections.
+
+## 12. Mutation check
+
+- Command: `uv run python bench/mutation_check.py`
+- Method: one controlled change at a time in `services/transfers.py`; each run
+  executes `test_transfers_service.py`, `test_concurrency.py` and
+  `test_properties.py` with a fresh Hypothesis database; the baseline run without
+  a mutation passed every time. One run per mutation and profile.
+
+### Round 1 (`96dd53d`, profiles dev and thorough, identical results)
+
+- Remove `FOR UPDATE`: killed by 4 tests (3 concurrency tests and the parallel
+  Hypothesis test).
+- Remove `ORDER BY id`: survived.
+- Skip the currency check: killed by 2 tests.
+- Off-by-one in the funds check (`<` to `<=`): killed by 3 tests, all of them
+  concurrency tests. The sequential tests and the Hypothesis model missed it.
+- Wrong `balance_after` for the sender: killed by 3 tests.
+- Finding: two gaps. The sequential Hypothesis test rarely produced a successful
+  transfer (accounts started empty), and the funds boundary was not tested
+  directly.
+
+### Changes after round 1
+
+- Added `test_transfer_of_the_entire_balance_succeeds`.
+- Hypothesis scenarios now fund the accounts first and generate amounts equal to
+  the source balance and to balance + 1.
+
+### Round 2 (`c4f0944`, profile dev)
+
+- Remove `FOR UPDATE`: killed by 4 tests.
+- Remove `ORDER BY id`: survived.
+- Skip the currency check: killed by 2 tests.
+- Off-by-one in the funds check: killed by 5 tests, now including the new boundary
+  test and the sequential Hypothesis test.
+- Wrong `balance_after` for the sender: killed by 3 tests.
+- Result: 4 of 5 mutations killed in both rounds.
+
+### Survivor: remove `ORDER BY id`
+
+- Direct check: with the clause removed, `bench/deadlock_demo.py service 20 50`
+  gave 0 deadlocks in 2,000 opposite transfers in each of 3 runs.
+- Hypothesis (not proven in general): both opposite transfers run the same single
+  `WHERE id IN (...) FOR UPDATE` statement, so PostgreSQL locks the rows in the
+  same order for both directions with the current plan and data size.
+- The clause is kept because it makes the lock order a guarantee of the SQL instead
+  of a property of the plan, which can change with table size or statistics. The
+  current tests cannot detect its removal.
