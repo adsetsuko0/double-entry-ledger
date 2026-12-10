@@ -154,17 +154,30 @@ def resolve(pool: list[int], index: int) -> int:
 
 # ------------------------------------------------- test 1: sequential vs model
 
-Op = tuple[int, int, int]
+# (source index, destination index, raw amount, amount mode)
+Op = tuple[int, int, int, str]
 
 AMOUNTS = st.one_of(st.integers(-10, 0), st.integers(1, 600), st.integers(600, 5000))
+# "full" sends the entire current balance of the source and "over" one unit more:
+# random amounts almost never hit the funds-check boundary.
+MODES = st.sampled_from(["raw", "raw", "full", "over"])
 OPS = st.lists(
-    st.tuples(st.integers(0, MISSING_INDEX), st.integers(0, MISSING_INDEX), AMOUNTS),
+    st.tuples(st.integers(0, MISSING_INDEX), st.integers(0, MISSING_INDEX), AMOUNTS, MODES),
     min_size=1,
     max_size=30,
 )
+# Starting balances of the six regular accounts (indices 2..7), funded from system accounts.
+FUNDING = st.lists(st.integers(0, 1000), min_size=6, max_size=6)
 
 
-async def run_sequential_scenario(factory: Factory, ops: list[Op]) -> None:
+def pick_amount(accounts: dict[int, ModelAccount], src: int, raw: int, mode: str) -> int:
+    account = accounts.get(src)
+    if mode == "raw" or account is None or account.balance <= 0:
+        return raw
+    return account.balance if mode == "full" else account.balance + 1
+
+
+async def run_sequential_scenario(factory: Factory, funding: list[int], ops: list[Op]) -> None:
     await reset_tables(factory)
     client_id = await seed_client(factory)
 
@@ -181,9 +194,28 @@ async def run_sequential_scenario(factory: Factory, ops: list[Op]) -> None:
             pool.append(account.id)
             model[account.id] = ModelAccount(currency, 0, is_system)
 
-    for step, (src_index, dst_index, amount) in enumerate(ops):
+    for offset, balance in enumerate(funding):
+        index = offset + 2  # regular accounts come after the two system ones
+        if balance == 0:
+            continue
+        system_id = pool[0 if ACCOUNT_SPECS[index][0] == "USD" else 1]
+        assert model_transfer(model, system_id, pool[index], balance) is None
+        async with factory() as session:
+            await transfer(
+                session,
+                client_id=client_id,
+                idempotency_key=f"fund-{index}",
+                from_account_id=system_id,
+                to_account_id=pool[index],
+                amount=balance,
+            )
+
+    for step, (src_index, dst_index, raw_amount, mode) in enumerate(ops):
         src = resolve(pool, src_index)
         dst = resolve(pool, dst_index)
+        amount = pick_amount(model, src, raw_amount, mode)
+        if amount != raw_amount:
+            event(f"boundary={mode}")
         expected_error = model_transfer(model, src, dst, amount)
         event(f"outcome={expected_error.__name__ if expected_error else 'ok'}")
 
@@ -223,9 +255,9 @@ async def run_sequential_scenario(factory: Factory, ops: list[Op]) -> None:
     deadline=None,
     suppress_health_check=[HealthCheck.too_slow],
 )
-@given(ops=OPS)
-def test_service_matches_model(env: PropertyEnv, ops: list[Op]) -> None:
-    env.run(run_sequential_scenario(env.factory, ops))
+@given(funding=FUNDING, ops=OPS)
+def test_service_matches_model(env: PropertyEnv, funding: list[int], ops: list[Op]) -> None:
+    env.run(run_sequential_scenario(env.factory, funding, ops))
 
 
 # ------------------------------------------------ test 2: parallel batches
