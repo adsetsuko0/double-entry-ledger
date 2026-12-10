@@ -324,6 +324,7 @@ This can be revisited when the account statement feature is implemented.
   Unverified hypothesis: connections are acquired after the barrier, so 90 tasks
   open connections at the same time from an empty pool.
 - Target "0 failures in 50 runs" was not met in this measurement.
+- Follow-up after adding the watchdog (it prints stage counters and `pg_stat_activity` before a hung test is cancelled): `PARALLEL_TIMEOUT=40`, `uv run pytest tests/test_concurrency.py --count=50 -x -q`: 300 passed in 778 s, no hang. The failure was not reproduced, the root cause remains unknown and the connection-setup hypothesis is untested. Cumulative: 909 executions of the concurrency suite, 1 failure (0.11%). The target "0 failures in 50 repeats" was met in the follow-up run but not in the earlier session.
 
 ## 9. Concurrent debits at 100 tasks: naive vs ordered locking
 
@@ -496,6 +497,8 @@ This can be revisited when the account statement feature is implemented.
 
 ## 15. Concurrency strategies compared
 
+Latency percentiles (p50, p95, p99) are calculated separately for each run, then the median of the three run-level values is reported. `retries/transfer` is also reported as the median across the three runs. `gave_up` is the total across all three runs.
+
 - Command: `uv run python bench/strategies_bench.py`
 - Summary command: `uv run python bench/summarize_strategies.py --commit 9d4c400`
 - Benchmark commit: `9d4c400`
@@ -514,7 +517,8 @@ This can be revisited when the account statement feature is implemented.
 - Method: closed-loop workload, one connection per client, 2 s warm-up, 10 s measurement window, 1 / 10 / 50 clients, 3 runs per configuration. Strategies were interleaved within each scenario and client count.
 - Retries use randomized backoff and stop after 100 attempts per transfer. Latency is measured from the first attempt to commit, including retries.
 - After every run, the benchmark checks that each balance equals its initial value plus the sum of its entries, the sum of balances is unchanged, and the number of transfer rows equals the number of committed transfers.
-- **Invariant failures: 0 of 81.** All 81 configurations passed all three runs.
+- Invariant failures: 0 of 81 runs (27 configurations × 3 runs; every configuration passed all three runs).
+
 
 ### Results
 
@@ -561,8 +565,11 @@ Throughput is the median across three runs; the range shows the minimum and maxi
 
 ### Caveats
 
-- The benchmark ran on a single machine, with PostgreSQL in Docker on WSL2 and one Python process generating the load. At high client counts, the load generator itself may become a bottleneck. CPU and memory utilization from Task Manager were not recorded, so generator saturation cannot be confirmed from these results.
+- The benchmark ran on a single machine, with PostgreSQL in Docker on WSL2 and one Python process generating the load. A separate 50-client `disjoint` run achieved 588.6 tx/s, compared with approximately 900 tx/s in the original 10- and 50-client runs. CPU and memory utilization were not recorded during the check, so generator saturation cannot be confirmed. The original `disjoint` results may be limited by the load generator rather than PostgreSQL.
 - The benchmark does not include the idempotency layer or insufficient-funds checks. Balances are not exhausted, so insufficient-funds behavior is not exercised. This isolates the concurrency-control comparison.
 - The optimistic variant checks both rows it read, using the balance as a version value. An A-B-A change is harmless for this transfer operation because the balance returns to the same value. Checking only the debited row would produce fewer conflicts and was not measured.
 - The workload is closed-loop: each client starts its next transfer after the previous one completes. Latency therefore includes queueing and contention at the configured client count. It does not represent a fixed-rate open-loop arrival workload.
 - Results describe this benchmark implementation and environment, not a universal performance ranking or a production throughput guarantee.
+- Latency and throughput count only transfers that committed. Transfers that gave up after 100 attempts are excluded from both, which flatters strategies that give up: for example, `SERIALIZABLE` in the hot scenario at 10 clients has a lower p50 than pessimistic locking (9.23 ms versus 18.09 ms) while giving up 112 operations. Read latency together with `gave_up`.
+- The optimistic and serializable results depend on the retry policy (up to 100 attempts, randomized exponential backoff capped at 20 ms). Other budgets or backoff schedules were not measured and would change retries, `gave_up` and throughput.
+- Pessimistic locking at 10 clients on the hot account has p95 101.83 ms but p99 1220.22 ms. The long tail was not investigated.

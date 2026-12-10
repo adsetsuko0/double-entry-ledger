@@ -80,7 +80,7 @@ The benchmark covers three scenarios:
 
 ### Results
 
-The benchmark ran 81 configurations: 3 scenarios, 3 client counts, 3 strategies and 3 repetitions per configuration.
+The benchmark ran 81 runs: 27 configurations (3 scenarios × 3 client counts × 3 strategies), 3 repetitions each.
 
 With 50 clients competing for a hot account:
 
@@ -96,7 +96,7 @@ With 50 clients performing opposite transfers:
 
 With disjoint accounts and 50 clients, all three strategies performed similarly, between 902.8 and 919.6 tx/s.
 
-All 81 configurations passed their invariant checks (3 successful runs per configuration).
+All 81 runs passed their invariant checks.
 
 ### Decision
 
@@ -115,6 +115,7 @@ Full methodology, measurements and limitations are documented in [docs/benchmark
 - Idempotency keys are not cleaned up automatically. Replays return the original result, including the balances recorded by the first execution.
 - The concurrency benchmark does not include idempotency or insufficient-funds checks. Accounts are funded so that the funds check does not affect the comparison.
 - Benchmark results come from one Windows machine running Docker on WSL2. They are useful for comparing strategies under the same conditions, not as production throughput guarantees.
+- The development database user is a superuser (Docker default), so the integrity triggers can be bypassed in development; production should use a restricted application role.
 
 ## Documentation
 

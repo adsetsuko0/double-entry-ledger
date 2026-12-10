@@ -20,8 +20,8 @@ Pessimistic locking required no retries in these measured scenarios, while both 
 
 - No application-level retries are needed on the normal pessimistic-locking path; concurrent operations involving the same account wait for its row lock.
 - A hot account remains a throughput bottleneck. With 50 clients in the hot scenario, pessimistic locking achieved 150.3 tx/s, with p95 latency of 1143.26 ms and p99 latency of 1899.16 ms.
-- Acquiring account locks in ascending ID order prevents deadlocks between transfers that follow this locking protocol. In the dedicated opposite-transfer concurrency test, ordered locking produced 0 deadlocks in 2,000 transfers, compared with approximately 49% deadlocks without ordering.
-- All 81 benchmark configurations passed their configured invariant checks (3/3 runs per configuration), including configurations where alternative strategies exhausted their retry budgets.
+- Acquiring account locks in ascending ID order prevents deadlocks between transfers that follow this protocol. In the opposite-transfer benchmark (`bench/deadlock_demo.py`, docs/benchmarks.md section 10), ordered locking produced 0 deadlocks in 2,000 transfers in each of 3 runs, versus a median of 982 (49.1%) when two separate row locks were taken in argument order.
+- All 81 benchmark runs (27 configurations × 3 runs) passed the invariant checks, including runs where the alternative strategies exhausted their retry budgets.
 - The selected strategy favors predictable behavior under contention over avoiding locks entirely.
 
 ## Alternatives considered
