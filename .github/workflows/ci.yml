@@ -29,3 +29,8 @@ jobs:
 
       - name: Tests
         run: uv run pytest
+
+      - name: Concurrency tests (repeated)
+        env:
+          PARALLEL_TIMEOUT: "60"
+        run: uv run pytest tests/test_concurrency.py tests/test_idempotency.py -m concurrency --count=5 -q

@@ -492,3 +492,77 @@ This can be revisited when the account statement feature is implemented.
   key and storing the response) and one extra row write; the split between them
   was not profiled. Merging these round trips is a candidate optimization for
   stage 6. Sequential, new session per request, one machine (Docker on WSL2).
+
+
+## 15. Concurrency strategies compared
+
+- Command: `uv run python bench/strategies_bench.py`
+- Summary command: `uv run python bench/summarize_strategies.py --commit 9d4c400`
+- Benchmark commit: `9d4c400`
+- Raw results: `bench/results/strategies.jsonl`
+
+- Strategies (same transfer workload and ascending account update order):
+  - **Pessimistic:** `SELECT ... ORDER BY id FOR UPDATE`.
+  - **Optimistic:** plain read, then `UPDATE ... WHERE balance = <value read>` on both rows; rollback and retry when an update affects no row.
+  - **Serializable:** `SERIALIZABLE` isolation, retry on serialization failure (`40001`).
+
+- Scenarios:
+  - **Disjoint:** each client has its own two accounts.
+  - **Hot:** all clients debit one shared system account.
+  - **Opposite:** random transfers between four shared accounts.
+
+- Method: closed-loop workload, one connection per client, 2 s warm-up, 10 s measurement window, 1 / 10 / 50 clients, 3 runs per configuration. Strategies were interleaved within each scenario and client count.
+- Retries use randomized backoff and stop after 100 attempts per transfer. Latency is measured from the first attempt to commit, including retries.
+- After every run, the benchmark checks that each balance equals its initial value plus the sum of its entries, the sum of balances is unchanged, and the number of transfer rows equals the number of committed transfers.
+- **Invariant failures: 0 of 81.** All 81 configurations passed all three runs.
+
+### Results
+
+Throughput is the median across three runs; the range shows the minimum and maximum. Latencies are in milliseconds. Retries/transfer is the reported average; `gave_up` is the total across three runs. Invariants show successful runs out of three.
+
+| Scenario | Clients | Strategy | tx/s (range) | p50 | p95 | p99 | Retries/transfer | Gave up | Invariants |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|
+| disjoint | 1 | pessimistic | 134.5 (129.8–135.8) | 7.07 | 9.80 | 12.34 | 0.00 | 0 | 3/3 |
+| disjoint | 1 | optimistic | 134.6 (134.2–139.0) | 6.96 | 9.97 | 12.54 | 0.00 | 0 | 3/3 |
+| disjoint | 1 | serializable | 134.1 (129.4–136.7) | 7.18 | 9.76 | 12.64 | 0.00 | 0 | 3/3 |
+| disjoint | 10 | pessimistic | 865.8 (861.9–883.7) | 11.04 | 14.48 | 17.30 | 0.00 | 0 | 3/3 |
+| disjoint | 10 | optimistic | 876.9 (870.1–880.2) | 11.06 | 14.18 | 16.59 | 0.00 | 0 | 3/3 |
+| disjoint | 10 | serializable | 864.6 (813.1–886.2) | 11.18 | 14.60 | 17.31 | 0.00 | 0 | 3/3 |
+| disjoint | 50 | pessimistic | 919.6 (788.8–932.2) | 52.91 | 67.06 | 73.81 | 0.00 | 0 | 3/3 |
+| disjoint | 50 | optimistic | 902.8 (899.9–913.6) | 53.88 | 66.90 | 75.01 | 0.00 | 0 | 3/3 |
+| disjoint | 50 | serializable | 903.8 (890.7–922.1) | 52.94 | 66.26 | 73.19 | 0.01 | 0 | 3/3 |
+| hot | 1 | pessimistic | 137.2 (135.4–137.8) | 6.91 | 9.88 | 13.21 | 0.00 | 0 | 3/3 |
+| hot | 1 | optimistic | 138.8 (134.9–139.5) | 6.88 | 9.64 | 12.06 | 0.00 | 0 | 3/3 |
+| hot | 1 | serializable | 134.3 (133.8–136.4) | 6.94 | 10.01 | 13.08 | 0.00 | 0 | 3/3 |
+| hot | 10 | pessimistic | 166.8 (162.4–172.1) | 18.09 | 101.83 | 1220.22 | 0.00 | 0 | 3/3 |
+| hot | 10 | optimistic | 79.8 (74.5–79.9) | 18.51 | 576.12 | 1038.91 | 6.73 | 0 | 3/3 |
+| hot | 10 | serializable | 107.8 (106.8–108.0) | 9.23 | 444.98 | 924.26 | 4.27 | 112 | 3/3 |
+| hot | 50 | pessimistic | 150.3 (146.6–152.8) | 174.18 | 1143.26 | 1899.16 | 0.00 | 0 | 3/3 |
+| hot | 50 | optimistic | 41.2 (40.7–41.5) | 674.92 | 4017.36 | 5662.08 | 14.97 | 6 | 3/3 |
+| hot | 50 | serializable | 34.7 (33.6–35.2) | 36.32 | 2762.23 | 3226.79 | 21.73 | 270 | 3/3 |
+| opposite | 1 | pessimistic | 137.7 (136.1–140.7) | 6.79 | 9.65 | 12.23 | 0.00 | 0 | 3/3 |
+| opposite | 1 | optimistic | 133.5 (133.1–137.9) | 7.04 | 9.86 | 12.99 | 0.00 | 0 | 3/3 |
+| opposite | 1 | serializable | 135.9 (135.9–138.2) | 6.94 | 9.55 | 12.95 | 0.00 | 0 | 3/3 |
+| opposite | 10 | pessimistic | 208.7 (205.4–210.9) | 22.89 | 156.40 | 194.64 | 0.00 | 0 | 3/3 |
+| opposite | 10 | optimistic | 123.4 (120.9–124.8) | 15.71 | 369.32 | 697.47 | 4.28 | 0 | 3/3 |
+| opposite | 10 | serializable | 145.9 (108.4–151.5) | 15.90 | 307.49 | 541.11 | 5.48 | 31 | 3/3 |
+| opposite | 50 | pessimistic | 193.3 (190.3–194.1) | 30.18 | 1414.76 | 2831.16 | 0.00 | 0 | 3/3 |
+| opposite | 50 | optimistic | 77.1 (74.1–84.1) | 23.95 | 3035.28 | 4567.22 | 6.87 | 2 | 3/3 |
+| opposite | 50 | serializable | 56.2 (45.7–60.0) | 277.42 | 2551.98 | 3201.15 | 17.88 | 118 | 3/3 |
+
+### Observations
+
+- **Disjoint:** all three strategies performed similarly. Throughput ranges overlap across strategies at each client count, and retries were practically absent. With little contention, the choice of locking strategy had limited impact.
+- **Hot:** pessimistic locking was the clear throughput winner at 10 and 50 clients. At 50 clients it achieved 150.3 tx/s, compared with 41.2 for optimistic locking and 34.7 for `SERIALIZABLE`. The alternatives also incurred substantial retry overhead and gave up some operations after exhausting the retry budget.
+- **Opposite:** pessimistic locking was also the clear throughput winner at 10 and 50 clients. At 50 clients it achieved 193.3 tx/s, compared with 77.1 for optimistic locking and 56.2 for `SERIALIZABLE`.
+- With one client, the strategies performed similarly in all three scenarios.
+- Pessimistic locking avoids application-level retries in these measured scenarios, but it does not eliminate waiting. In the hot scenario with 50 clients, its p95 latency reached 1143.26 ms and p99 reached 1899.16 ms.
+- All configurations preserved the checked invariants. However, passing invariant checks does not mean every requested operation succeeded: `gave_up` records operations that exhausted their retry budget.
+
+### Caveats
+
+- The benchmark ran on a single machine, with PostgreSQL in Docker on WSL2 and one Python process generating the load. At high client counts, the load generator itself may become a bottleneck. CPU and memory utilization from Task Manager were not recorded, so generator saturation cannot be confirmed from these results.
+- The benchmark does not include the idempotency layer or insufficient-funds checks. Balances are not exhausted, so insufficient-funds behavior is not exercised. This isolates the concurrency-control comparison.
+- The optimistic variant checks both rows it read, using the balance as a version value. An A-B-A change is harmless for this transfer operation because the balance returns to the same value. Checking only the debited row would produce fewer conflicts and was not measured.
+- The workload is closed-loop: each client starts its next transfer after the previous one completes. Latency therefore includes queueing and contention at the configured client count. It does not represent a fixed-rate open-loop arrival workload.
+- Results describe this benchmark implementation and environment, not a universal performance ranking or a production throughput guarantee.
