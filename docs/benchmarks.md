@@ -442,3 +442,53 @@ This can be revisited when the account statement feature is implemented.
 - The clause is kept because it makes the lock order a guarantee of the SQL instead
   of a property of the plan, which can change with table size or statistics. The
   current tests cannot detect its removal.
+
+
+
+## 13. Idempotency: concurrent requests with one key
+
+- Command: `uv run python bench/idempotency_demo.py <concurrency>`
+- Setup: simultaneous identical requests (same client, key, accounts and amount)
+  behind a barrier, one session and connection per request.
+- Before (commit `c18e815`, 5 runs, concurrency 20): every run gave 1 successful
+  transfer and 19 `IntegrityError`; 0 replayed responses; 1 transfer in the
+  database; source balance 999,900 (debited once).
+- After (commit `2ffcc09`, 5 runs, concurrency 20): every run gave 20 successful
+  results, 19 of them replayed, 1 distinct transfer id, 1 transfer in the
+  database, 0 errors; source balance 999,900.
+- Time from release to the last response at concurrency 20: before 109 / 113 /
+  118 / 127 / 151 ms (median 118); after 76 / 81 / 91 / 93 / 101 ms (median 91).
+  The two sets of work differ (rollbacks vs stored responses), so this is not a
+  speed-up claim.
+- After, by concurrency (one run each): 1 request 31 ms, 5 requests 43 ms
+  (4 replayed), 20 requests 75 ms (19 replayed), 50 requests 136 ms (49 replayed);
+  always 1 transfer and 0 errors.
+- Notes: money was protected before as well, by the unique constraint on
+  `transfers` (the script did not print which constraint raised the error). The
+  change is that duplicate clients now receive the stored result instead of a
+  database error.
+
+## 14. Idempotency: overhead and replay cost
+
+- Overhead on the first execution (`bench/service_transfer.py 2000`, sequential,
+  same session):
+  - Before (commit `c18e815`): 92 / 103 / 100 tx/s; median 100 tx/s, p50 9.42 ms,
+    p95 13.45 ms, p99 16.95 ms.
+  - After (commit `2ffcc09`): 72 / 75 / 78 tx/s; median 75 tx/s, p50 12.16 ms,
+    p95 16.99 ms, p99 23.06 ms.
+  - Delta: throughput -25.0%, p50 +29.1%, p95 +26.3%, p99 +36.0%.
+  - The slowest run before (92 tx/s) is faster than the fastest run after
+    (78 tx/s), so the overhead is real; run-to-run spread was about 11% before
+    and 8% after.
+- Replay cost (`bench/idempotency_replay.py 1000`, commit `2ffcc09`, 3 runs):
+  - First execution: 67 / 81 / 75 tx/s; median 75 tx/s, p50 12.63 ms, p95 19.03 ms,
+    p99 29.28 ms.
+  - Replay of the same requests: 216 / 228 / 195 tx/s; median 216 tx/s, p50 4.25 ms,
+    p95 6.24 ms, p99 10.09 ms; 1000 of 1000 responses replayed in every run.
+  - A replay is 2.9 times faster than the first execution (p95 -67.2%).
+- Test stability: `tests/test_idempotency.py` with `--count=20`: 220 of 220 passed
+  (58.56 s). Whole suite: 65 passed.
+- Notes: the added cost comes from two extra statements per transfer (claiming the
+  key and storing the response) and one extra row write; the split between them
+  was not profiled. Merging these round trips is a candidate optimization for
+  stage 6. Sequential, new session per request, one machine (Docker on WSL2).
