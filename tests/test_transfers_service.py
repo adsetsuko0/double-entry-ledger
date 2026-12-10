@@ -196,3 +196,14 @@ async def test_failure_mid_transfer_rolls_everything_back(
     assert await balance_of(session_factory, a) == 1000
     assert await balance_of(session_factory, b) == 0
     assert await count_rows(session_factory, "transfers") == 0
+
+
+async def test_transfer_of_the_entire_balance_succeeds(session_factory: Factory) -> None:
+    client_id = await seed_client(session_factory)
+    a = await seed_account(session_factory, client_id, balance=100)
+    b = await seed_account(session_factory, client_id)
+
+    await do_transfer(session_factory, client_id, a, b, 100)
+
+    assert await balance_of(session_factory, a) == 0
+    assert await balance_of(session_factory, b) == 100
