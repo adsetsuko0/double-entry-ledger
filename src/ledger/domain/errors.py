@@ -38,3 +38,7 @@ class SameAccountTransfer(LedgerError):
 
 class InvalidCurrency(LedgerError):
     code = "invalid_currency"
+
+
+class IdempotencyKeyReused(LedgerError):
+    code = "idempotency_key_reused"

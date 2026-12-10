@@ -1,12 +1,16 @@
-"""Atomic transfer between two accounts.
+"""Atomic transfer between two accounts, with idempotency keys.
 
-Both account rows are locked in ascending id order (this prevents deadlocks
-between opposite transfers), business rules are checked, then the transfer,
-balance updates and entries are written in one transaction.
+Order inside one transaction:
+1. claim the idempotency key (a duplicate waits here, holding no account locks);
+2. lock both account rows in ascending id order (prevents deadlocks);
+3. check business rules, write the transfer, balances and entries;
+4. store the response next to the key and commit.
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
 from dataclasses import dataclass
 
 from sqlalchemy import text
@@ -15,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ledger.domain.errors import (
     AccountNotFound,
     CurrencyMismatch,
+    IdempotencyKeyReused,
     InsufficientFunds,
     InvalidAmount,
     SameAccountTransfer,
@@ -26,6 +31,17 @@ class TransferResult:
     transfer_id: int
     from_balance: int
     to_balance: int
+    replayed: bool = False
+
+
+def request_hash(from_account_id: int, to_account_id: int, amount: int) -> str:
+    """Fingerprint of the request body (the key itself and the client are not part of it)."""
+    canonical = json.dumps(
+        {"from": from_account_id, "to": to_account_id, "amount": amount},
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(canonical.encode()).hexdigest()
 
 
 async def transfer(
@@ -59,6 +75,71 @@ async def transfer(
     return result
 
 
+async def _claim_idempotency_key(
+    session: AsyncSession, client_id: int, key: str, digest: str
+) -> TransferResult | None:
+    """Return None if this request owns the key, or the stored result of the first one.
+
+    ON CONFLICT DO NOTHING waits for a concurrent transaction that holds the same
+    key, so after it returns the other transaction has either committed (we replay
+    its stored response) or rolled back (we own the key).
+    """
+    claimed = (
+        await session.execute(
+            text(
+                "INSERT INTO idempotency_keys (client_id, key, request_hash) "
+                "VALUES (:client_id, :key, :hash) "
+                "ON CONFLICT (client_id, key) DO NOTHING RETURNING key"
+            ),
+            {"client_id": client_id, "key": key, "hash": digest},
+        )
+    ).first()
+    if claimed is not None:
+        return None
+
+    row = (
+        await session.execute(
+            text(
+                "SELECT request_hash, response::text FROM idempotency_keys "
+                "WHERE client_id = :client_id AND key = :key"
+            ),
+            {"client_id": client_id, "key": key},
+        )
+    ).one()
+    if row[0] != digest:
+        raise IdempotencyKeyReused(
+            f"idempotency key {key!r} was already used with a different request"
+        )
+    if row[1] is None:
+        raise RuntimeError(f"idempotency key {key!r} has no stored response")
+    stored: dict[str, int] = json.loads(row[1])
+    return TransferResult(
+        transfer_id=stored["transfer_id"],
+        from_balance=stored["from_balance"],
+        to_balance=stored["to_balance"],
+        replayed=True,
+    )
+
+
+async def _store_response(
+    session: AsyncSession, client_id: int, key: str, result: TransferResult
+) -> None:
+    payload = json.dumps(
+        {
+            "transfer_id": result.transfer_id,
+            "from_balance": result.from_balance,
+            "to_balance": result.to_balance,
+        }
+    )
+    await session.execute(
+        text(
+            "UPDATE idempotency_keys SET response = CAST(:response AS jsonb) "
+            "WHERE client_id = :client_id AND key = :key"
+        ),
+        {"response": payload, "client_id": client_id, "key": key},
+    )
+
+
 async def _execute_transfer(
     session: AsyncSession,
     *,
@@ -68,6 +149,11 @@ async def _execute_transfer(
     to_account_id: int,
     amount: int,
 ) -> TransferResult:
+    digest = request_hash(from_account_id, to_account_id, amount)
+    replay = await _claim_idempotency_key(session, client_id, idempotency_key, digest)
+    if replay is not None:
+        return replay
+
     # Lock both rows in ascending id order, whatever the transfer direction.
     rows = (
         await session.execute(
@@ -125,7 +211,10 @@ async def _execute_transfer(
         from_balance=from_balance,
         to_balance=to_balance,
     )
-    return TransferResult(transfer_id, from_balance, to_balance)
+
+    result = TransferResult(transfer_id, from_balance, to_balance)
+    await _store_response(session, client_id, idempotency_key, result)
+    return result
 
 
 async def _insert_entries(

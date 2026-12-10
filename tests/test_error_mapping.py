@@ -8,6 +8,7 @@ from ledger.api.errors import STATUS_BY_ERROR, register_error_handlers
 from ledger.domain.errors import (
     AccountNotFound,
     CurrencyMismatch,
+    IdempotencyKeyReused,
     InsufficientFunds,
     InvalidAmount,
     InvalidCurrency,
@@ -25,6 +26,7 @@ from ledger.domain.errors import (
         (InvalidAmount("x"), 422, "invalid_amount"),
         (InvalidCurrency("x"), 422, "invalid_currency"),
         (SameAccountTransfer("x"), 422, "same_account_transfer"),
+        (IdempotencyKeyReused("x"), 409, "idempotency_key_reused"),
     ],
 )
 async def test_error_is_mapped_to_status_and_body(
