@@ -614,3 +614,67 @@ Throughput is the median across three runs; the range shows the minimum and maxi
 - Notes: the time to detect equals the time of one full reconciliation. A single-process, single-connection run on one machine (Docker on Windows). The per-check cost was not measured separately.
 - Test coverage of detection: 5 tampering cases and one concurrent-snapshot test (60 transfers while reconciling in a loop, 0 false alarms) in `tests/test_reconciliation.py`.
 - Additional concurrency run: `uv run pytest tests/test_reversals.py tests/test_reconciliation.py -m concurrency --count=20 -q` — 80 passed, 380 deselected in 74.29 s.
+
+
+## 18. Cost of the audit log
+
+- Command: `uv run python bench/service_transfer.py 2000` (sequential, same session).
+- Before (commit `<hash of main>`):
+  - Run 1: 66 tx/s, p50 14.53 ms, p95 19.71 ms, p99 23.20 ms.
+  - Run 2: 65 tx/s, p50 14.53 ms, p95 20.20 ms, p99 23.84 ms.
+  - Run 3: 65 tx/s, p50 14.62 ms, p95 19.62 ms, p99 23.48 ms.
+  - Median: 65 tx/s, p50 14.53 ms, p95 19.71 ms, p99 23.48 ms.
+- After the audit log (commit `<hash>`): measurements pending.
+- Delta: pending; requires comparable before/after runs.
+- Final state with holds and the held column (commit `<hash>`):
+  - The transfers path in `bench/holds_bench.py` measured 64 tx/s,
+    p50 15.01 ms, p95 20.26 ms, p99 24.56 ms (median of three runs).
+  - This is an indicative result, not a directly comparable measurement:
+    `holds_bench.py` uses 1,000 operations and a new session per operation,
+    while `service_transfer.py` uses 2,000 operations in the same session.
+- The added work is one insert per transfer (plus a unique index and a
+  foreign-key check); the split was not profiled.
+
+## 19. Holds: cost of each operation
+
+- Command: `uv run python bench/holds_bench.py 1000`, commit `7816230`;
+  sequential, a new session per operation, 3 runs, 100 warm-up rounds
+  of every path.
+- Transfers: median 64 tx/s, p50 15.01 ms, p95 20.26 ms, p99 24.56 ms.
+- Holds: median 69 tx/s, p50 13.81 ms, p95 18.33 ms, p99 22.02 ms.
+- Captures: median 53 tx/s, p50 17.94 ms, p95 25.40 ms, p99 32.61 ms.
+- Voids: median 72 tx/s, p50 13.46 ms, p95 17.48 ms, p99 21.03 ms.
+- Reconciliation of the data created by the run: `ok=True` in every run.
+- Notes: all holds use one source account, so there is no contention; a capture
+  writes two entries and runs about as many statements as a transfer.
+
+## 20. Reconciliation with 12 checks
+
+- Command: `uv run python bench/reconcile_bench.py <transfers> 1000 3`,
+  commit `<hash>`.
+- 100,000 entries (50,000 transfers): median 0.31 s.
+- 1,000,000 entries (500,000 transfers): median 3.34 s.
+- Day 12, seven checks: `<time for 100,000 entries>` and
+  `<time for 1,000,000 entries>` (taken in another session, so only a rough
+  comparison).
+- Injected corruption on 1M entries:
+  - Account balance +1: detected; `balance_matches_entries` and
+    `total_balance_is_zero` flagged; 3.29 s.
+  - `balance_after` +5: detected; `balance_after_is_running_sum` flagged;
+    3.14 s.
+  - Entry amount +1: detected; `balance_matches_entries`,
+    `balance_after_is_running_sum` and `transfers_sum_to_zero` flagged;
+    3.97 s.
+- After restoring the data, reconciliation returned `ok=True`.
+- Tests of detection: tampering cases for the audit log and for holds in
+  `tests/test_reconciliation.py`; `available_balance_non_negative` duplicates
+  a database constraint and cannot be triggered without removing it.
+
+## 21. Stability of the new concurrency tests
+
+- Command:
+  `uv run pytest tests/test_holds.py tests/test_audit.py -m concurrency --count=20 -q`
+- Result: 160 passed, 0 failed, 560 deselected (261.69 s).
+- Includes: 100 parallel holds, opposite holds (deadlock check), parallel
+  captures with different and with the same key, capture racing with void,
+  a hold racing with a transfer, parallel audited transfers.
