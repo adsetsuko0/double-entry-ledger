@@ -42,3 +42,15 @@ class InvalidCurrency(LedgerError):
 
 class IdempotencyKeyReused(LedgerError):
     code = "idempotency_key_reused"
+
+
+class TransferNotFound(LedgerError):
+    code = "transfer_not_found"
+
+
+class AlreadyReversed(LedgerError):
+    code = "already_reversed"
+
+
+class TransferNotReversible(LedgerError):
+    code = "transfer_not_reversible"

@@ -61,6 +61,17 @@ What the system promises, and what enforces it.
 - **Transfers are atomic.** Account updates, transfer records, entries and the idempotency response are written in one transaction. Errors cause a rollback.
 - **Concurrent transfers are safe.** Both account rows are locked in ascending ID order using `SELECT FOR UPDATE`. This prevents lost updates and deadlocks between transfers following the same locking protocol.
 - **Retries do not duplicate transfers.** Idempotency keys return the stored result of the first successful request. Reusing the same key with a different request body is rejected. A unique database constraint on `(client_id, key)` backs this behavior.
+- **Mistakes are corrected by reversals.** A reversal is a new transfer with mirrored
+  entries linked to the original; history is never edited. It is idempotent, cannot
+  be applied twice and fails if the receiver already spent the money (service,
+  backed by a unique constraint). In a sequential benchmark, 1,000 reversals
+  completed at a median throughput of 62 tx/s, with p95 latency of 21.95 ms.
+- **The ledger can verify itself.** `uv run python -m ledger.cli reconcile` checks
+  balances against entries, running balances, zero sums, reversals and empty
+  transfers on one consistent snapshot and exits with 1 on any violation.
+  Reconciliation checked 1,000,000 entries in a median of 3.13 s across three
+  runs. Benchmarks also confirmed detection of injected balance and entry
+  corruption.
 
 Evidence includes concurrency tests, property-based tests against a model, mutation testing and benchmark results.
 
@@ -111,7 +122,8 @@ Full methodology, measurements and limitations are documented in [docs/benchmark
 - Uses a single PostgreSQL instance; no sharding or replication.
 - Authentication and account ownership checks are not implemented yet.
 - Transfer operations are not exposed through HTTP endpoints yet.
-- Reversals, holds, audit log and the reconciliation job are not implemented yet.
+- Holds and the audit log are not implemented yet. Reversals and the reconciliation
+command exist, but are not exposed through HTTP endpoints.
 - Idempotency keys are not cleaned up automatically. Replays return the original result, including the balances recorded by the first execution.
 - The concurrency benchmark does not include idempotency or insufficient-funds checks. Accounts are funded so that the funds check does not affect the comparison.
 - Benchmark results come from one Windows machine running Docker on WSL2. They are useful for comparing strategies under the same conditions, not as production throughput guarantees.

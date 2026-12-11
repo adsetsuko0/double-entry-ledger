@@ -12,6 +12,7 @@ from fastapi.responses import JSONResponse
 
 from ledger.domain.errors import (
     AccountNotFound,
+    AlreadyReversed,
     CurrencyMismatch,
     IdempotencyKeyReused,
     InsufficientFunds,
@@ -19,16 +20,21 @@ from ledger.domain.errors import (
     InvalidCurrency,
     LedgerError,
     SameAccountTransfer,
+    TransferNotFound,
+    TransferNotReversible,
 )
 
 STATUS_BY_ERROR: dict[type[LedgerError], int] = {
     AccountNotFound: 404,
+    TransferNotFound: 404,
+    AlreadyReversed: 409,
+    IdempotencyKeyReused: 409,
     InsufficientFunds: 422,
     CurrencyMismatch: 422,
     InvalidAmount: 422,
     InvalidCurrency: 422,
     SameAccountTransfer: 422,
-    IdempotencyKeyReused: 409,
+    TransferNotReversible: 422,
 }
 
 

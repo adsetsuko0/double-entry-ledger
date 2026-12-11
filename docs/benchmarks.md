@@ -578,3 +578,39 @@ Throughput is the median across three runs; the range shows the minimum and maxi
 - Latency and throughput count only transfers that committed. Transfers that gave up after 100 attempts are excluded from both, which flatters strategies that give up: for example, `SERIALIZABLE` in the hot scenario at 10 clients has a lower p50 than pessimistic locking (9.23 ms versus 18.09 ms) while giving up 112 operations. Read latency together with `gave_up`.
 - The optimistic and serializable results depend on the retry policy (up to 100 attempts, randomized exponential backoff capped at 20 ms). Other budgets or backoff schedules were not measured and would change retries, `gave_up` and throughput.
 - Pessimistic locking at 10 clients on the hot account has p95 101.83 ms but p99 1220.22 ms. The long tail was not investigated.
+
+
+## 16. Reversals: cost and concurrency
+
+- Command: `uv run python bench/reversal_bench.py 1000`, commit `2cb143c`
+- Sequential, a new session per operation, 1,000 transfers then 1,000 reversals of the same transfers; 100 warm-up pairs not measured; 3 runs.
+- Transfers:
+  - Run 1: 82 tx/s, p50 10.90 ms, p95 18.19 ms, p99 26.14 ms
+  - Run 2: 88 tx/s, p50 10.53 ms, p95 15.06 ms, p99 21.46 ms
+  - Run 3: 87 tx/s, p50 10.55 ms, p95 15.52 ms, p99 22.44 ms
+  - Median: 87 tx/s, p50 10.55 ms, p95 15.52 ms, p99 22.44 ms
+- Reversals:
+  - Run 1: 62 tx/s, p50 14.95 ms, p95 21.95 ms, p99 29.98 ms
+  - Run 2: 60 tx/s, p50 15.20 ms, p95 22.99 ms, p99 35.75 ms
+  - Run 3: 62 tx/s, p50 14.90 ms, p95 21.26 ms, p99 28.76 ms
+  - Median: 62 tx/s, p50 14.95 ms, p95 21.95 ms, p99 29.98 ms
+- Delta of a reversal vs a transfer: throughput -28.7%, p95 latency +41.4%.
+- A reversal runs more statements than a transfer (lock of the original row, existence check, entries read, one update and one insert per entry); the split was not profiled.
+- Concurrency tests (`-m concurrency --count=20`, reversals and reconciliation): 80 passed, 0 failed (380 deselected).
+- Balance of the user account after all reversals: 0 (expected 0).
+
+## 17. Reconciliation: runtime and detection
+
+- Command: `uv run python bench/reconcile_bench.py <transfers> 1000 3`, commit `2cb143c`
+- Data: synthetic and consistent, 1 system account and 1,000 user accounts, two entries per transfer; generated with triggers disabled.
+- 100,000 entries (50,000 transfers): runs 0.39 s / 0.38 s / 0.30 s; median 0.38 s.
+- 1,000,000 entries (500,000 transfers): runs 3.22 s / 2.97 s / 3.13 s; median 3.13 s.
+- All checks ran on one `REPEATABLE READ, READ ONLY` snapshot; one warm-up run is not counted.
+- Injected corruption on the 1M-entry ledger (the data was restored after each):
+  - account balance +1: detected=True, flagged `balance_matches_entries: 1`, `total_balance_is_zero: 1`, 3.17 s.
+  - `balance_after` of one entry +5: detected=True, flagged `balance_after_is_running_sum: 1`, 2.69 s.
+  - amount of one entry +1: detected=True, flagged `balance_matches_entries: 1`, `balance_after_is_running_sum: 499001`, `transfers_sum_to_zero: 1`, 3.07 s.
+- After restoring the data: ok=True.
+- Notes: the time to detect equals the time of one full reconciliation. A single-process, single-connection run on one machine (Docker on Windows). The per-check cost was not measured separately.
+- Test coverage of detection: 5 tampering cases and one concurrent-snapshot test (60 transfers while reconciling in a loop, 0 false alarms) in `tests/test_reconciliation.py`.
+- Additional concurrency run: `uv run pytest tests/test_reversals.py tests/test_reconciliation.py -m concurrency --count=20 -q` — 80 passed, 380 deselected in 74.29 s.

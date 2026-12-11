@@ -7,6 +7,7 @@ from fastapi import FastAPI
 from ledger.api.errors import STATUS_BY_ERROR, register_error_handlers
 from ledger.domain.errors import (
     AccountNotFound,
+    AlreadyReversed,
     CurrencyMismatch,
     IdempotencyKeyReused,
     InsufficientFunds,
@@ -14,6 +15,8 @@ from ledger.domain.errors import (
     InvalidCurrency,
     LedgerError,
     SameAccountTransfer,
+    TransferNotFound,
+    TransferNotReversible,
 )
 
 
@@ -27,6 +30,9 @@ from ledger.domain.errors import (
         (InvalidCurrency("x"), 422, "invalid_currency"),
         (SameAccountTransfer("x"), 422, "same_account_transfer"),
         (IdempotencyKeyReused("x"), 409, "idempotency_key_reused"),
+        (AlreadyReversed("x"), 409, "already_reversed"),
+        (TransferNotFound("x"), 404, "transfer_not_found"),
+        (TransferNotReversible("x"), 422, "transfer_not_reversible"),
     ],
 )
 async def test_error_is_mapped_to_status_and_body(
