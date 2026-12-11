@@ -75,7 +75,7 @@ async def transfer(
     return result
 
 
-async def _claim_idempotency_key(
+async def claim_idempotency_key(
     session: AsyncSession, client_id: int, key: str, digest: str
 ) -> TransferResult | None:
     """Return None if this request owns the key, or the stored result of the first one.
@@ -121,7 +121,7 @@ async def _claim_idempotency_key(
     )
 
 
-async def _store_response(
+async def store_response(
     session: AsyncSession, client_id: int, key: str, result: TransferResult
 ) -> None:
     payload = json.dumps(
@@ -150,7 +150,7 @@ async def _execute_transfer(
     amount: int,
 ) -> TransferResult:
     digest = request_hash(from_account_id, to_account_id, amount)
-    replay = await _claim_idempotency_key(session, client_id, idempotency_key, digest)
+    replay = await claim_idempotency_key(session, client_id, idempotency_key, digest)
     if replay is not None:
         return replay
 
@@ -213,7 +213,7 @@ async def _execute_transfer(
     )
 
     result = TransferResult(transfer_id, from_balance, to_balance)
-    await _store_response(session, client_id, idempotency_key, result)
+    await store_response(session, client_id, idempotency_key, result)
     return result
 
 

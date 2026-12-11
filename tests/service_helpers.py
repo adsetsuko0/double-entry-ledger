@@ -8,6 +8,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from ledger.services.reversals import reverse_transfer
 from ledger.services.transfers import TransferResult, transfer
 
 Factory = async_sessionmaker[AsyncSession]
@@ -152,3 +153,12 @@ async def run_parallel(factory: Factory, jobs: Sequence[Job]) -> list[object]:
 
 def summary(results: Sequence[object]) -> dict[str, int]:
     return dict(Counter(type(r).__name__ for r in results))
+
+
+def reverse_job(client_id: int, key: str, transfer_id: int) -> Job:
+    async def job(session: AsyncSession) -> TransferResult:
+        return await reverse_transfer(
+            session, client_id=client_id, idempotency_key=key, transfer_id=transfer_id
+        )
+
+    return job
