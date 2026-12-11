@@ -14,6 +14,8 @@ from ledger.domain.errors import (
     AccountNotFound,
     AlreadyReversed,
     CurrencyMismatch,
+    HoldNotActive,
+    HoldNotFound,
     IdempotencyKeyReused,
     InsufficientFunds,
     InvalidAmount,
@@ -35,6 +37,8 @@ STATUS_BY_ERROR: dict[type[LedgerError], int] = {
     InvalidCurrency: 422,
     SameAccountTransfer: 422,
     TransferNotReversible: 422,
+    HoldNotFound: 404,
+    HoldNotActive: 409,
 }
 
 

@@ -196,15 +196,94 @@ CHECKS = [
     ),
     CheckDefinition(
         "transfers_have_entries",
-        "every transfer and reversal has at least one entry",
+        "every transfer, reversal and capture has at least one entry",
         """
         SELECT t.id, t.kind, count(*) OVER () AS total
         FROM transfers t LEFT JOIN entries e ON e.transfer_id = t.id
-        WHERE t.kind IN ('transfer', 'reversal') AND e.id IS NULL
+        WHERE t.kind IN ('transfer', 'reversal', 'capture') AND e.id IS NULL
         ORDER BY t.id
         LIMIT :limit
         """,
         lambda r: f"transfer {r.id} ({r.kind}) has no entries",
+    ),
+    CheckDefinition(
+        "audit_matches_transfers",
+        "every transfer has a matching audit entry",
+        """
+        SELECT t.id, count(*) OVER () AS total
+        FROM transfers t LEFT JOIN audit_log a ON a.transfer_id = t.id
+        WHERE a.id IS NULL
+           OR a.client_id <> t.client_id
+           OR a.idempotency_key <> t.idempotency_key
+           OR a.action <> t.kind
+        ORDER BY t.id
+        LIMIT :limit
+        """,
+        lambda r: f"transfer {r.id}: audit entry missing or inconsistent",
+    ),
+    CheckDefinition(
+        "held_matches_active_holds",
+        "the held amount of every account equals the sum of its active holds",
+        """
+        SELECT a.id, a.held, COALESCE(h.active_total, 0) AS active_total,
+               count(*) OVER () AS total
+        FROM accounts a
+        LEFT JOIN (
+            SELECT source_account_id, SUM(amount) AS active_total
+            FROM holds WHERE status = 'active' GROUP BY source_account_id
+        ) h ON h.source_account_id = a.id
+        WHERE a.held <> COALESCE(h.active_total, 0)
+        ORDER BY a.id
+        LIMIT :limit
+        """,
+        lambda r: f"account {r.id}: held {r.held}, sum of active holds {r.active_total}",
+    ),
+    CheckDefinition(
+        "available_balance_non_negative",
+        "no regular account has a negative available balance (balance minus held)",
+        """
+        SELECT id, balance, held, count(*) OVER () AS total
+        FROM accounts
+        WHERE NOT allow_negative AND balance - held < 0
+        ORDER BY id
+        LIMIT :limit
+        """,
+        lambda r: f"account {r.id}: balance {r.balance}, held {r.held}",
+    ),
+    CheckDefinition(
+        "captured_holds_match_entries",
+        "every captured hold moved exactly its amount from source to destination",
+        """
+        SELECT h.id, count(*) OVER () AS total
+        FROM holds h
+        WHERE h.status = 'captured' AND (
+            (SELECT count(*) FROM entries e WHERE e.transfer_id = h.settle_transfer_id) <> 2
+            OR NOT EXISTS (
+                SELECT 1 FROM entries e
+                WHERE e.transfer_id = h.settle_transfer_id
+                  AND e.account_id = h.source_account_id AND e.amount = -h.amount)
+            OR NOT EXISTS (
+                SELECT 1 FROM entries e
+                WHERE e.transfer_id = h.settle_transfer_id
+                  AND e.account_id = h.destination_account_id AND e.amount = h.amount)
+        )
+        ORDER BY h.id
+        LIMIT :limit
+        """,
+        lambda r: f"captured hold {r.id}: its entries do not match the hold",
+    ),
+    CheckDefinition(
+        "hold_and_void_have_no_entries",
+        "hold and void transfers do not move money",
+        """
+        SELECT t.id, t.kind, count(*) OVER () AS total
+        FROM transfers t
+        WHERE t.kind IN ('hold', 'void')
+          AND EXISTS (SELECT 1 FROM entries e WHERE e.transfer_id = t.id)
+        ORDER BY t.id
+        LIMIT :limit
+        """,
+        lambda r: f"transfer {r.id} ({r.kind}) has entries but must not move money",
     ),
 ]
 

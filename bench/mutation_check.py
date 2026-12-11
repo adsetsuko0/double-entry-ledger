@@ -47,8 +47,8 @@ MUTATIONS = [
     ),
     Mutation(
         "off-by-one in funds check",
-        "source.balance < amount",
-        "source.balance <= amount",
+        "available < amount",
+        "available <= amount",
     ),
     Mutation(
         "wrong balance_after for the sender",

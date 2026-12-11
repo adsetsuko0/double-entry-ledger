@@ -72,6 +72,16 @@ What the system promises, and what enforces it.
   Reconciliation checked 1,000,000 entries in a median of 3.13 s across three
   runs. Benchmarks also confirmed detection of injected balance and entry
   corruption.
+  - **Money can be reserved first.** Holds reserve funds in `accounts.held`,
+  making them unavailable for transfers and reversals. Each hold can be
+  captured or voided only once (service-layer validation, database
+  constraints and triggers).
+
+- **Every financial operation leaves an immutable audit trail.** The audit
+  record captures who initiated the operation, when it happened, and its
+  idempotency key and request ID. It is written in the same database
+  transaction as the operation (service layer and database triggers),
+  with consistency verified by reconciliation.
 
 Evidence includes concurrency tests, property-based tests against a model, mutation testing and benchmark results.
 
@@ -122,8 +132,9 @@ Full methodology, measurements and limitations are documented in [docs/benchmark
 - Uses a single PostgreSQL instance; no sharding or replication.
 - Authentication and account ownership checks are not implemented yet.
 - Transfer operations are not exposed through HTTP endpoints yet.
-- Holds and the audit log are not implemented yet. Reversals and the reconciliation
-command exist, but are not exposed through HTTP endpoints.
+- Holds, reversals, the audit log and the reconciliation command are not exposed
+  through HTTP endpoints yet. Holds have no expiry and no partial capture; a capture
+  cannot be reversed.
 - Idempotency keys are not cleaned up automatically. Replays return the original result, including the balances recorded by the first execution.
 - The concurrency benchmark does not include idempotency or insufficient-funds checks. Accounts are funded so that the funds check does not affect the comparison.
 - Benchmark results come from one Windows machine running Docker on WSL2. They are useful for comparing strategies under the same conditions, not as production throughput guarantees.

@@ -54,3 +54,11 @@ class AlreadyReversed(LedgerError):
 
 class TransferNotReversible(LedgerError):
     code = "transfer_not_reversible"
+
+
+class HoldNotFound(LedgerError):
+    code = "hold_not_found"
+
+
+class HoldNotActive(LedgerError):
+    code = "hold_not_active"

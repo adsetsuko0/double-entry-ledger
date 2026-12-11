@@ -41,3 +41,12 @@ modified entry amounts, and transfers without entries.
   could show a state that never existed and raise false alarms.
 - Relying on triggers only: they do not cover lost updates or empty transfers.
 - A background job that repairs balances: hides bugs; detection comes first.
+
+
+
+## Update (stage 4, day 13)
+Five checks were added, 12 in total: every transfer has a matching audit row; the
+held amount of every account equals the sum of its active holds; the available
+balance of regular accounts is non-negative; every captured hold moved exactly its
+amount; hold and void transfers have no entries. `transfers_have_entries` now also
+covers captures.

@@ -26,6 +26,7 @@ class Account(Base):
     client_id: Mapped[int | None] = mapped_column(ForeignKey("api_clients.id"), nullable=True)
     currency: Mapped[str] = mapped_column(CHAR(3))
     balance: Mapped[int] = mapped_column(BigInteger, default=0)
+    held: Mapped[int] = mapped_column(BigInteger, default=0)
     allow_negative: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 

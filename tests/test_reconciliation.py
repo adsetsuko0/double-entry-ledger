@@ -11,7 +11,11 @@ from ledger.services.reversals import reverse_transfer
 from ledger.services.transfers import transfer
 from tests.service_helpers import (
     Factory,
+    fetch_rows,
     fund,
+    make_capture,
+    make_hold,
+    make_void,
     seed_account,
     seed_client,
     seed_system_account,
@@ -88,6 +92,11 @@ async def test_clean_ledger_passes(session_factory: Factory) -> None:
         "reversals_mirror_original",
         "transfers_have_entries",
         "total_balance_is_zero",
+        "audit_matches_transfers",
+        "held_matches_active_holds",
+        "available_balance_non_negative",
+        "captured_holds_match_entries",
+        "hold_and_void_have_no_entries",
     }
 
 
@@ -129,7 +138,7 @@ async def test_clean_ledger_passes(session_factory: Factory) -> None:
         pytest.param(
             "INSERT INTO transfers (client_id, idempotency_key, kind) "
             "SELECT client_id, 'orphan', 'transfer' FROM transfers LIMIT 1",
-            {"transfers_have_entries"},
+            {"transfers_have_entries", "audit_matches_transfers"},
             True,
             id="transfer-without-entries",
         ),
@@ -231,3 +240,90 @@ async def test_reconciliation_is_consistent_while_transfers_run(
     assert reports
     failures = [c for r in reports for c in r.checks if c.violations]
     assert failures == []
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "DELETE FROM audit_log WHERE transfer_id = (SELECT min(id) FROM transfers)",
+        "UPDATE audit_log SET idempotency_key = 'forged' "
+        "WHERE transfer_id = (SELECT min(id) FROM transfers)",
+    ],
+    ids=["audit-row-removed", "audit-row-forged"],
+)
+async def test_audit_tampering_is_detected(session_factory: Factory, sql: str) -> None:
+    f = session_factory
+    await build_ledger(f)
+    await tamper(f, sql)
+    assert await flagged(f) == {"audit_matches_transfers"}
+
+
+async def build_ledger_with_holds(f: Factory) -> None:
+    """build_ledger plus a captured and a voided hold (+4 transfers, +2 entries)."""
+    await build_ledger(f)
+    rows = await fetch_rows(
+        f,
+        "SELECT (SELECT min(id) FROM api_clients), min(id), max(id) "
+        "FROM accounts WHERE client_id IS NOT NULL",
+    )
+    client, source, target = (int(x) for x in rows[0])
+    first = await make_hold(f, client, "h1", source, target, 100)
+    await make_capture(f, client, "c1", first.hold_id)
+    second = await make_hold(f, client, "h2", source, target, 50)
+    await make_void(f, client, "v1", second.hold_id)
+
+
+async def test_clean_ledger_with_holds_passes(session_factory: Factory) -> None:
+    f = session_factory
+    await build_ledger_with_holds(f)
+
+    report = await report_of(f)
+
+    assert report.ok
+    assert (report.accounts_checked, report.transfers_checked, report.entries_checked) == (
+        3,
+        9,
+        12,
+    )
+
+
+@pytest.mark.parametrize(
+    ("sql", "expected", "exact"),
+    [
+        pytest.param(
+            "UPDATE accounts SET held = held + 5 "
+            "WHERE id = (SELECT min(id) FROM accounts WHERE client_id IS NOT NULL)",
+            {"held_matches_active_holds"},
+            True,
+            id="held-edited",
+        ),
+        pytest.param(
+            "UPDATE entries SET amount = amount + 1 WHERE amount > 0 AND transfer_id = "
+            "(SELECT settle_transfer_id FROM holds WHERE status = 'captured' LIMIT 1)",
+            {"captured_holds_match_entries"},
+            False,
+            id="captured-hold-entry-edited",
+        ),
+        pytest.param(
+            "INSERT INTO entries (transfer_id, account_id, amount, currency, balance_after) "
+            "SELECT hold_transfer_id, source_account_id, 1, currency, 0 FROM holds LIMIT 1",
+            {"hold_and_void_have_no_entries"},
+            False,
+            id="hold-with-an-entry",
+        ),
+    ],
+)
+async def test_hold_corruption_is_detected(
+    session_factory: Factory, sql: str, expected: set[str], exact: bool
+) -> None:
+    f = session_factory
+    await build_ledger_with_holds(f)
+    assert await flagged(f) == set()
+
+    await tamper(f, sql)
+
+    found = await flagged(f)
+    if exact:
+        assert found == expected
+    else:
+        assert expected <= found
