@@ -88,6 +88,7 @@ async def test_clean_ledger_passes(session_factory: Factory) -> None:
         "reversals_mirror_original",
         "transfers_have_entries",
         "total_balance_is_zero",
+        "audit_matches_transfers",
     }
 
 
@@ -129,7 +130,7 @@ async def test_clean_ledger_passes(session_factory: Factory) -> None:
         pytest.param(
             "INSERT INTO transfers (client_id, idempotency_key, kind) "
             "SELECT client_id, 'orphan', 'transfer' FROM transfers LIMIT 1",
-            {"transfers_have_entries"},
+            {"transfers_have_entries", "audit_matches_transfers"},
             True,
             id="transfer-without-entries",
         ),
@@ -231,3 +232,19 @@ async def test_reconciliation_is_consistent_while_transfers_run(
     assert reports
     failures = [c for r in reports for c in r.checks if c.violations]
     assert failures == []
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "DELETE FROM audit_log WHERE transfer_id = (SELECT min(id) FROM transfers)",
+        "UPDATE audit_log SET idempotency_key = 'forged' "
+        "WHERE transfer_id = (SELECT min(id) FROM transfers)",
+    ],
+    ids=["audit-row-removed", "audit-row-forged"],
+)
+async def test_audit_tampering_is_detected(session_factory: Factory, sql: str) -> None:
+    f = session_factory
+    await build_ledger(f)
+    await tamper(f, sql)
+    assert await flagged(f) == {"audit_matches_transfers"}

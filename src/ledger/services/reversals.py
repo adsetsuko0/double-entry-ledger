@@ -23,6 +23,7 @@ from ledger.domain.errors import (
     TransferNotFound,
     TransferNotReversible,
 )
+from ledger.services.audit import record_audit
 from ledger.services.transfers import TransferResult, claim_idempotency_key, store_response
 
 LOCK_ACCOUNTS_SQL = text(
@@ -182,4 +183,12 @@ async def _execute_reversal(
     # The zero-sum trigger guarantees that both a debit and a credit entry exist.
     result = TransferResult(reversal_id, debit_balance or 0, credit_balance or 0)
     await store_response(session, client_id, idempotency_key, result)
+    await record_audit(
+        session,
+        client_id=client_id,
+        action="reversal",
+        transfer_id=reversal_id,
+        idempotency_key=idempotency_key,
+        details={"reverses_transfer_id": transfer_id},
+    )
     return result

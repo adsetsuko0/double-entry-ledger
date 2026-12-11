@@ -26,6 +26,8 @@ INSERT INTO accounts (client_id, currency)
     SELECT 1, 'USD' FROM generate_series(1, __ACCOUNTS__);
 INSERT INTO transfers (client_id, idempotency_key, kind)
     SELECT 1, 'recon-' || g, 'transfer' FROM generate_series(1, __TRANSFERS__) AS g;
+INSERT INTO audit_log (client_id, action, transfer_id, idempotency_key)
+    SELECT client_id, 'transfer', id, idempotency_key FROM transfers;
 INSERT INTO entries (transfer_id, account_id, amount, currency, balance_after)
     SELECT transfer_id, account_id, amount, 'USD',
            SUM(amount) OVER (PARTITION BY account_id ORDER BY transfer_id)

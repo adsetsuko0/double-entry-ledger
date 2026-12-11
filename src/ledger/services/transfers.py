@@ -24,6 +24,7 @@ from ledger.domain.errors import (
     InvalidAmount,
     SameAccountTransfer,
 )
+from ledger.services.audit import record_audit
 
 
 @dataclass(frozen=True)
@@ -214,6 +215,18 @@ async def _execute_transfer(
 
     result = TransferResult(transfer_id, from_balance, to_balance)
     await store_response(session, client_id, idempotency_key, result)
+    await record_audit(
+        session,
+        client_id=client_id,
+        action="transfer",
+        transfer_id=transfer_id,
+        idempotency_key=idempotency_key,
+        details={
+            "from_account_id": from_account_id,
+            "to_account_id": to_account_id,
+            "amount": amount,
+        },
+    )
     return result
 
 

@@ -206,6 +206,21 @@ CHECKS = [
         """,
         lambda r: f"transfer {r.id} ({r.kind}) has no entries",
     ),
+    CheckDefinition(
+        "audit_matches_transfers",
+        "every transfer has a matching audit entry",
+        """
+        SELECT t.id, count(*) OVER () AS total
+        FROM transfers t LEFT JOIN audit_log a ON a.transfer_id = t.id
+        WHERE a.id IS NULL
+           OR a.client_id <> t.client_id
+           OR a.idempotency_key <> t.idempotency_key
+           OR a.action <> t.kind
+        ORDER BY t.id
+        LIMIT :limit
+        """,
+        lambda r: f"transfer {r.id}: audit entry missing or inconsistent",
+    ),
 ]
 
 COUNTS_SQL = """
