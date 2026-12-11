@@ -4,10 +4,12 @@ import asyncio
 import os
 from collections import Counter
 from collections.abc import Awaitable, Callable, Sequence
+from typing import Any
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from ledger.services.holds import HoldResult, capture_hold, create_hold, void_hold
 from ledger.services.reversals import reverse_transfer
 from ledger.services.transfers import TransferResult, transfer
 
@@ -27,7 +29,11 @@ async def seed_client(factory: Factory) -> int:
 
 
 async def seed_account(
-    factory: Factory, client_id: int | None, *, allow_negative: bool = False
+    factory: Factory,
+    client_id: int | None,
+    *,
+    allow_negative: bool = False,
+    currency: str = "USD",
 ) -> int:
     """Create an account with a zero balance (money arrives only through transfers)."""
     async with factory() as session:
@@ -35,9 +41,9 @@ async def seed_account(
             await session.execute(
                 text(
                     "INSERT INTO accounts (client_id, currency, allow_negative) "
-                    "VALUES (:c, 'USD', :neg) RETURNING id"
+                    "VALUES (:c, :cur, :neg) RETURNING id"
                 ),
-                {"c": client_id, "neg": allow_negative},
+                {"c": client_id, "cur": currency, "neg": allow_negative},
             )
         ).scalar_one()
         await session.commit()
@@ -160,5 +166,114 @@ def reverse_job(client_id: int, key: str, transfer_id: int) -> Job:
         return await reverse_transfer(
             session, client_id=client_id, idempotency_key=key, transfer_id=transfer_id
         )
+
+    return job
+
+
+async def fetch_rows(factory: Factory, sql: str, **params: object) -> list[tuple[Any, ...]]:
+    async with factory() as session:
+        rows = (await session.execute(text(sql), params)).all()
+    return [tuple(row) for row in rows]
+
+
+async def count_rows(factory: Factory, sql: str, **params: object) -> int:
+    rows = await fetch_rows(factory, sql, **params)
+    return int(rows[0][0])
+
+
+async def held_of(factory: Factory, account_id: int) -> int:
+    rows = await fetch_rows(factory, "SELECT held FROM accounts WHERE id = :id", id=account_id)
+    return int(rows[0][0])
+
+
+async def seed_other_client(factory: Factory) -> int:
+    async with factory() as session:
+        value = (
+            await session.execute(
+                text(
+                    "INSERT INTO api_clients (name, api_key_hash) "
+                    "VALUES ('other', 'other-hash') RETURNING id"
+                )
+            )
+        ).scalar_one()
+        await session.commit()
+    return int(value)
+
+
+async def do_transfer(
+    factory: Factory, client_id: int, key: str, src: int, dst: int, amount: int
+) -> TransferResult:
+    async with factory() as session:
+        return await transfer(
+            session,
+            client_id=client_id,
+            idempotency_key=key,
+            from_account_id=src,
+            to_account_id=dst,
+            amount=amount,
+        )
+
+
+async def do_reverse(
+    factory: Factory, client_id: int, key: str, transfer_id: int
+) -> TransferResult:
+    async with factory() as session:
+        return await reverse_transfer(
+            session, client_id=client_id, idempotency_key=key, transfer_id=transfer_id
+        )
+
+
+async def make_hold(
+    factory: Factory, client_id: int, key: str, src: int, dst: int, amount: int
+) -> HoldResult:
+    async with factory() as session:
+        return await create_hold(
+            session,
+            client_id=client_id,
+            idempotency_key=key,
+            source_account_id=src,
+            destination_account_id=dst,
+            amount=amount,
+        )
+
+
+async def make_capture(factory: Factory, client_id: int, key: str, hold_id: int) -> HoldResult:
+    async with factory() as session:
+        return await capture_hold(
+            session, client_id=client_id, idempotency_key=key, hold_id=hold_id
+        )
+
+
+async def make_void(factory: Factory, client_id: int, key: str, hold_id: int) -> HoldResult:
+    async with factory() as session:
+        return await void_hold(session, client_id=client_id, idempotency_key=key, hold_id=hold_id)
+
+
+def hold_job(client_id: int, key: str, src: int, dst: int, amount: int) -> Job:
+    async def job(session: AsyncSession) -> HoldResult:
+        return await create_hold(
+            session,
+            client_id=client_id,
+            idempotency_key=key,
+            source_account_id=src,
+            destination_account_id=dst,
+            amount=amount,
+        )
+
+    return job
+
+
+def capture_job(client_id: int, key: str, hold_id: int) -> Job:
+    async def job(session: AsyncSession) -> HoldResult:
+        return await capture_hold(
+            session, client_id=client_id, idempotency_key=key, hold_id=hold_id
+        )
+
+    return job
+
+
+def void_job(client_id: int, key: str, hold_id: int) -> Job:
+    async def job(session: AsyncSession) -> HoldResult:
+        return await void_hold(session, client_id=client_id, idempotency_key=key, hold_id=hold_id)
 
     return job

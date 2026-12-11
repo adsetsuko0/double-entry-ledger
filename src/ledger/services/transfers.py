@@ -159,7 +159,7 @@ async def _execute_transfer(
     rows = (
         await session.execute(
             text(
-                "SELECT id, currency, balance, allow_negative FROM accounts "
+                "SELECT id, currency, balance, held, allow_negative FROM accounts "
                 "WHERE id IN (:a, :b) ORDER BY id FOR UPDATE"
             ),
             {"a": from_account_id, "b": to_account_id},
@@ -176,8 +176,12 @@ async def _execute_transfer(
 
     if source.currency != target.currency:
         raise CurrencyMismatch(f"cannot transfer {source.currency} to {target.currency}")
-    if not source.allow_negative and source.balance < amount:
-        raise InsufficientFunds(f"account {from_account_id} has {source.balance}, needs {amount}")
+    available = source.balance - source.held
+    if not source.allow_negative and available < amount:
+        raise InsufficientFunds(
+            f"account {from_account_id} has {available} available "
+            f"({source.balance} minus {source.held} held), needs {amount}"
+        )
 
     transfer_id = int(
         (

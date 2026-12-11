@@ -27,7 +27,7 @@ from ledger.services.audit import record_audit
 from ledger.services.transfers import TransferResult, claim_idempotency_key, store_response
 
 LOCK_ACCOUNTS_SQL = text(
-    "SELECT id, balance, allow_negative FROM accounts WHERE id IN :ids ORDER BY id FOR UPDATE"
+    "SELECT id, balance, held, allow_negative FROM accounts WHERE id IN :ids ORDER BY id FOR UPDATE"
 ).bindparams(bindparam("ids", expanding=True))
 
 UPDATE_BALANCE_SQL = text(
@@ -128,14 +128,17 @@ async def _execute_reversal(
 
     # Lock every affected account in ascending id order, like a normal transfer.
     locked = (await session.execute(LOCK_ACCOUNTS_SQL, {"ids": account_ids})).all()
+
     accounts = {int(row.id): row for row in locked}
 
-    for account_id in account_ids:
+    for account_id, delta_amount in delta.items():
         account = accounts[account_id]
-        if not account.allow_negative and account.balance + delta[account_id] < 0:
+        available = int(account.balance) - int(account.held)
+
+        if not account.allow_negative and available + delta_amount < 0:
             raise InsufficientFunds(
-                f"account {account_id} has {account.balance}, "
-                f"the reversal needs {-delta[account_id]}"
+                f"account {account_id} has {available} available, "
+                f"the reversal needs {-delta_amount}"
             )
 
     reversal_id = int(
