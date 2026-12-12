@@ -709,12 +709,18 @@ Compared with the original version, the final version showed:
 ## 20. Reconciliation with 12 checks
 
 - Command: `uv run python bench/reconcile_bench.py <transfers> 1000 3`,
-  commit `<hash>`.
+  commit `7816230`.
 - 100,000 entries (50,000 transfers): median 0.31 s.
 - 1,000,000 entries (500,000 transfers): median 3.34 s.
-- Day 12, seven checks: `<time for 100,000 entries>` and
-  `<time for 1,000,000 entries>` (taken in another session, so only a rough
-  comparison).
+- Day 12, seven checks, commit `2cb143c`:
+  - 100,000 entries: 0.38 s.
+  - 1,000,000 entries: 3.13 s.
+- Adding five checks showed no measurable performance difference:
+  - 100,000 entries: 0.31 s vs 0.38 s.
+  - 1,000,000 entries: 3.34 s vs 3.13 s.
+  - The measurement ranges at one million entries almost overlap.
+  - The benchmark seed already includes `audit_log`, so the audit check
+    is included in the measured workload.
 - Injected corruption on 1M entries:
   - Account balance +1: detected; `balance_matches_entries` and
     `total_balance_is_zero` flagged; 3.29 s.
@@ -723,6 +729,10 @@ Compared with the original version, the final version showed:
   - Entry amount +1: detected; `balance_matches_entries`,
     `balance_after_is_running_sum` and `transfers_sum_to_zero` flagged;
     3.97 s.
+  - The `balance_after_is_running_sum` check reported 499,001 violations
+    after one entry amount was corrupted. A single incorrect entry affects
+    all subsequent running balances for that account. The report includes
+    at most 10 examples, while the total violation count remains exact.
 - After restoring the data, reconciliation returned `ok=True`.
 - Tests of detection: tampering cases for the audit log and for holds in
   `tests/test_reconciliation.py`; `available_balance_non_negative` duplicates
