@@ -634,6 +634,17 @@ Throughput is the median across three runs; the range shows the minimum and maxi
 - Each version used a separate database with the schema corresponding
   to its Alembic revision. The benchmark reset only its dedicated database.
 
+## 18. Cost of the audit log and holds
+
+- Command: `uv run python bench/service_transfer.py 2000`.
+- Workload: 100 warm-up transfers followed by 2,000 measured
+  sequential transfers through the service layer.
+- Each operation uses a new SQLAlchemy async session.
+- Two runs per code version, performed in one benchmarking session
+  on the same machine and PostgreSQL instance.
+- Each version used a separate database with the schema corresponding
+  to its Alembic revision. The benchmark reset only its dedicated database.
+
 ### Results
 
 | Version | Commit | Run | Throughput | p50 | p95 | p99 |
@@ -662,7 +673,7 @@ Compared with the version before the audit log:
 Compared with the version after the audit log, the final version with holds showed:
 
 - Throughput: +2.1%.
-- p50 latency: -2.1%.
+- p50 latency: -2.0%.
 - p95 latency: -3.2%.
 - p99 latency: -5.1%.
 
@@ -679,9 +690,17 @@ Compared with the original version, the final version showed:
   original version. The observed difference is consistent with an
   additional cost, but two runs are insufficient to establish its
   precise magnitude.
+- The controlled remeasurement indicates that the audit added
+  approximately 6–10% to sequential transfer latency: about 6% in the
+  earlier session and about 10% in this session. The holds version
+  showed no measurable additional transfer cost compared with the
+  audit-log version.
 - The final holds version was slightly faster than the audit-log
   version in these measurements. This does not demonstrate that holds
   improve transfer performance; the difference may be measurement noise.
+- An earlier session gave 83 / 78 / 65 tx/s for the same three versions;
+  the last value (65) was not reproduced in this controlled run, so it
+  is attributed to drift of the machine between sessions.
 - The benchmark measures the complete service operation. It does not
   isolate the cost of the audit insert, indexes, foreign-key checks,
   or other individual database statements.
@@ -690,6 +709,9 @@ Compared with the original version, the final version showed:
   instance.
 - Only two runs per version were collected. The results are indicative,
   not a statistically robust performance estimate.
+- The p95 and p99 values are arithmetic means of the corresponding
+  percentiles from two individual runs; they are not percentiles
+  calculated from a pooled sample of both runs.
 - This is a sequential benchmark, not a concurrent throughput test.
 - Results describe this machine, database configuration, and benchmark
   implementation. They are not production throughput guarantees.
@@ -711,8 +733,8 @@ Compared with the original version, the final version showed:
     database operations, including locking and settling the hold.
     Its median throughput was 53 tx/s, compared with 64 tx/s for transfers.
     The individual cost of these additional operations was not profiled.
-  - Holds and voids are faster than transfers because they do not create
-    ledger entries or update account balances.
+  - Holds and voids are faster than transfers in these runs; they write no
+    entries and change only `held` (not `balance`). The cause was not profiled.
 
 ## 20. Reconciliation with 12 checks
 
