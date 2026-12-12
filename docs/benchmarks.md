@@ -594,7 +594,13 @@ Throughput is the median across three runs; the range shows the minimum and maxi
   - Run 2: 60 tx/s, p50 15.20 ms, p95 22.99 ms, p99 35.75 ms
   - Run 3: 62 tx/s, p50 14.90 ms, p95 21.26 ms, p99 28.76 ms
   - Median: 62 tx/s, p50 14.95 ms, p95 21.95 ms, p99 29.98 ms
-- Delta of a reversal vs a transfer: throughput -28.7%, p95 latency +41.4%.
+- Delta of a reversal vs a transfer:
+  - Throughput: -28.7%.
+  - p50 latency: +41.7%.
+  - p95 latency: +41.4%.
+  - p99 latency: +33.6%.
+- The fastest reversal run (62 tx/s) was slower than the slowest
+  transfer run (82 tx/s). The observed throughput ranges did not overlap.
 - A reversal runs more statements than a transfer (lock of the original row, existence check, entries read, one update and one insert per entry); the split was not profiled.
 - Concurrency tests (`-m concurrency --count=20`, reversals and reconciliation): 80 passed, 0 failed (380 deselected).
 - Balance of the user account after all reversals: 0 (expected 0).
@@ -705,6 +711,8 @@ Compared with the original version, the final version showed:
     database operations, including locking and settling the hold.
     Its median throughput was 53 tx/s, compared with 64 tx/s for transfers.
     The individual cost of these additional operations was not profiled.
+  - Holds and voids are faster than transfers because they do not create
+    ledger entries or update account balances.
 
 ## 20. Reconciliation with 12 checks
 
