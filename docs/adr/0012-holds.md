@@ -27,8 +27,10 @@ reversals check the available balance, not the balance.
 - Held money cannot be spent by transfers or reversals.
 - A hold is settled once; a second capture or void fails with `HoldNotActive`.
 - The hold takes both account locks because the composite foreign keys take
-  key-share locks on both rows; locking only the source could deadlock opposite
-  holds. A test covers this case.
+  key-share locks on both rows. Locking only the source could deadlock opposite
+  holds; this is a theoretical risk, not experimentally reproduced. The
+  `test_opposite_holds_do_not_deadlock` test passes 20 consecutive runs with
+  both account locks in place.
 - Lock order everywhere: idempotency key, hold or transfer row, accounts ascending.
 - No expiry, no partial capture and no reversal of a capture yet.
 
