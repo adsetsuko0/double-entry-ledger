@@ -616,24 +616,78 @@ Throughput is the median across three runs; the range shows the minimum and maxi
 - Additional concurrency run: `uv run pytest tests/test_reversals.py tests/test_reconciliation.py -m concurrency --count=20 -q` — 80 passed, 380 deselected in 74.29 s.
 
 
-## 18. Cost of the audit log
 
-- Command: `uv run python bench/service_transfer.py 2000` (sequential, same session).
-- Before (commit `<hash of main>`):
-  - Run 1: 66 tx/s, p50 14.53 ms, p95 19.71 ms, p99 23.20 ms.
-  - Run 2: 65 tx/s, p50 14.53 ms, p95 20.20 ms, p99 23.84 ms.
-  - Run 3: 65 tx/s, p50 14.62 ms, p95 19.62 ms, p99 23.48 ms.
-  - Median: 65 tx/s, p50 14.53 ms, p95 19.71 ms, p99 23.48 ms.
-- After the audit log (commit `<hash>`): measurements pending.
-- Delta: pending; requires comparable before/after runs.
-- Final state with holds and the held column (commit `<hash>`):
-  - The transfers path in `bench/holds_bench.py` measured 64 tx/s,
-    p50 15.01 ms, p95 20.26 ms, p99 24.56 ms (median of three runs).
-  - This is an indicative result, not a directly comparable measurement:
-    `holds_bench.py` uses 1,000 operations and a new session per operation,
-    while `service_transfer.py` uses 2,000 operations in the same session.
-- The added work is one insert per transfer (plus a unique index and a
-  foreign-key check); the split was not profiled.
+## 18. Cost of the audit log and holds
+
+- Command: `uv run python bench/service_transfer.py 2000`.
+- Workload: 100 warm-up transfers followed by 2,000 measured
+  sequential transfers through the service layer.
+- Each operation uses a new SQLAlchemy async session.
+- Two runs per code version, performed in one benchmarking session
+  on the same machine and PostgreSQL instance.
+- Each version used a separate database with the schema corresponding
+  to its Alembic revision. The benchmark reset only its dedicated database.
+
+### Results
+
+| Version | Commit | Run | Throughput | p50 | p95 | p99 |
+|---|---|---:|---:|---:|---:|---:|
+| Before audit | `4c2c6eb` | 1 | 75 tx/s | 12.65 ms | 18.77 ms | 24.46 ms |
+| Before audit | `4c2c6eb` | 2 | 83 tx/s | 11.38 ms | 15.91 ms | 20.72 ms |
+| Before audit | `4c2c6eb` | Mean (2 runs) | 79 tx/s | 12.02 ms | 17.34 ms | 22.59 ms |
+| After audit | `b31d631` | 1 | 69 tx/s | 13.25 ms | 21.20 ms | 29.56 ms |
+| After audit | `b31d631` | 2 | 73 tx/s | 13.23 ms | 17.66 ms | 22.13 ms |
+| After audit | `b31d631` | Mean (2 runs) | 71 tx/s | 13.24 ms | 19.43 ms | 25.85 ms |
+| After holds | `7816230` | 1 | 72 tx/s | 13.03 ms | 19.06 ms | 25.05 ms |
+| After holds | `7816230` | 2 | 73 tx/s | 12.90 ms | 18.54 ms | 24.03 ms |
+| After holds | `7816230` | Mean (2 runs) | 72.5 tx/s | 12.97 ms | 18.80 ms | 24.54 ms |
+
+*Mean values are arithmetic averages of two runs, not medians.*
+
+### Observed differences
+
+Compared with the version before the audit log:
+
+- Throughput: -10.1%.
+- p50 latency: +10.2%.
+- p95 latency: +12.1%.
+- p99 latency: +14.4%.
+
+Compared with the version after the audit log, the final version with holds showed:
+
+- Throughput: +2.1%.
+- p50 latency: -2.1%.
+- p95 latency: -3.2%.
+- p99 latency: -5.1%.
+
+Compared with the original version, the final version showed:
+
+- Throughput: -8.2%.
+- p50 latency: +7.9%.
+- p95 latency: +8.4%.
+- p99 latency: +8.6%.
+
+### Interpretation and caveats
+
+- The audit-log version was slower in both measured runs than the
+  original version. The observed difference is consistent with an
+  additional cost, but two runs are insufficient to establish its
+  precise magnitude.
+- The final holds version was slightly faster than the audit-log
+  version in these measurements. This does not demonstrate that holds
+  improve transfer performance; the difference may be measurement noise.
+- The benchmark measures the complete service operation. It does not
+  isolate the cost of the audit insert, indexes, foreign-key checks,
+  or other individual database statements.
+- Separate databases were used to preserve the schema corresponding
+  to each code version. All databases ran on the same PostgreSQL
+  instance.
+- Only two runs per version were collected. The results are indicative,
+  not a statistically robust performance estimate.
+- This is a sequential benchmark, not a concurrent throughput test.
+- Results describe this machine, database configuration, and benchmark
+  implementation. They are not production throughput guarantees.
+
 
 ## 19. Holds: cost of each operation
 
@@ -645,8 +699,12 @@ Throughput is the median across three runs; the range shows the minimum and maxi
 - Captures: median 53 tx/s, p50 17.94 ms, p95 25.40 ms, p99 32.61 ms.
 - Voids: median 72 tx/s, p50 13.46 ms, p95 17.48 ms, p99 21.03 ms.
 - Reconciliation of the data created by the run: `ok=True` in every run.
-- Notes: all holds use one source account, so there is no contention; a capture
-  writes two entries and runs about as many statements as a transfer.
+- Notes:
+  - All holds use one source account, so there is no contention.
+  - A capture writes two entries and performs additional hold-related
+    database operations, including locking and settling the hold.
+    Its median throughput was 53 tx/s, compared with 64 tx/s for transfers.
+    The individual cost of these additional operations was not profiled.
 
 ## 20. Reconciliation with 12 checks
 
