@@ -1,15 +1,20 @@
 from __future__ import annotations
 
+import contextlib
 import os
 import subprocess
 import sys
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncGenerator, AsyncIterator, Iterator
 
 import asyncpg
+import httpx
 import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from testcontainers.community.postgres import PostgresContainer
+
+from ledger.db.session import get_session
+from ledger.main import app
 
 
 @pytest.fixture(scope="session")
@@ -98,3 +103,37 @@ async def concurrent_factory(database_url: str) -> AsyncIterator[async_sessionma
             )
         )
     await engine.dispose()
+
+
+@contextlib.asynccontextmanager
+async def api_client(
+    factory: async_sessionmaker[AsyncSession],
+) -> AsyncGenerator[httpx.AsyncClient, None]:
+    async def override() -> AsyncIterator[AsyncSession]:
+        async with factory() as session:
+            yield session
+
+    app.dependency_overrides[get_session] = override
+    # raise_app_exceptions=False: a crash becomes the 500 response a real client would see
+    transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+    try:
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            yield client
+    finally:
+        app.dependency_overrides.pop(get_session, None)
+
+
+@pytest.fixture
+async def api(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> AsyncIterator[httpx.AsyncClient]:
+    async with api_client(session_factory) as client:
+        yield client
+
+
+@pytest.fixture
+async def api_concurrent(
+    concurrent_factory: async_sessionmaker[AsyncSession],
+) -> AsyncIterator[httpx.AsyncClient]:
+    async with api_client(concurrent_factory) as client:
+        yield client

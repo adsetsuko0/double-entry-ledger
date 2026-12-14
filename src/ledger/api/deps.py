@@ -1,0 +1,54 @@
+from typing import Annotated
+
+from fastapi import Depends, Header, Path
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from ledger.api.errors import Unauthorized
+from ledger.api.schemas import MAX_ROW_ID
+from ledger.db.session import get_session
+from ledger.security import hash_api_key
+
+bearer_scheme = HTTPBearer(
+    auto_error=False,
+    description="API key created with `uv run python -m ledger.cli create-client`",
+)
+
+Session = Annotated[AsyncSession, Depends(get_session)]
+
+AccountPath = Annotated[int, Path(gt=0, le=MAX_ROW_ID, description="Account id")]
+TransferPath = Annotated[int, Path(gt=0, le=MAX_ROW_ID, description="Transfer id")]
+
+IdempotencyKey = Annotated[
+    str,
+    Header(
+        alias="Idempotency-Key",
+        min_length=1,
+        max_length=255,
+        pattern=r"^[\x21-\x7e]+$",
+        description="Unique per client and operation; a retry with the same key and body "
+        "returns the stored result",
+    ),
+]
+
+
+async def current_client_id(
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)],
+    session: Session,
+) -> int:
+    """Resolve the API key to a client id; missing and wrong keys get the same answer."""
+    if credentials is None:
+        raise Unauthorized
+    row = (
+        await session.execute(
+            text("SELECT id FROM api_clients WHERE api_key_hash = :hash"),
+            {"hash": hash_api_key(credentials.credentials)},
+        )
+    ).first()
+    if row is None:
+        raise Unauthorized
+    return int(row.id)
+
+
+CurrentClient = Annotated[int, Depends(current_client_id)]
