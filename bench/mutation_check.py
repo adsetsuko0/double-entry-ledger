@@ -1,10 +1,10 @@
-"""Mutation check: break the transfer service in controlled ways and see which tests fail.
+"""Mutation check: break the code in controlled ways and see which tests fail.
 
-Usage: uv run python bench/mutation_check.py
+Usage: uv run python bench/mutation_check.py [service|api]
 
-Refuses to run if the target file has uncommitted changes. The original file is
-always restored (also on Ctrl+C); confirm with `git status` afterwards.
-Each run uses a fresh Hypothesis database so earlier mutants do not help later ones.
+Refuses to run if a target file has uncommitted changes. Every original file is
+restored after each mutant and again on exit (also on Ctrl+C); confirm with
+`git status` afterwards. Each run uses a fresh Hypothesis database.
 """
 
 import os
@@ -14,51 +14,87 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-TARGET = Path("src/ledger/services/transfers.py")
-TESTS = [
-    "tests/test_transfers_service.py",
-    "tests/test_concurrency.py",
-    "tests/test_properties.py",
-]
+TRANSFERS = Path("src/ledger/services/transfers.py")
+ACCOUNTS = Path("src/ledger/services/accounts.py")
+QUERIES = Path("src/ledger/services/queries.py")
+REVERSALS = Path("src/ledger/services/reversals.py")
+SCHEMAS = Path("src/ledger/api/schemas.py")
 
 
 @dataclass(frozen=True)
 class Mutation:
     name: str
+    path: Path
     old: str
     new: str
 
 
-MUTATIONS = [
-    Mutation(
-        "remove FOR UPDATE",
-        '"WHERE id IN (:a, :b) ORDER BY id FOR UPDATE"',
-        '"WHERE id IN (:a, :b) ORDER BY id"',
-    ),
+SERVICE_TESTS = [
+    "tests/test_transfers_service.py",
+    "tests/test_concurrency.py",
+    "tests/test_properties.py",
+]
+SERVICE_MUTATIONS = [
+    Mutation("remove FOR UPDATE", TRANSFERS, "ORDER BY id FOR UPDATE", "ORDER BY id"),
     Mutation(
         "remove ORDER BY id",
-        '"WHERE id IN (:a, :b) ORDER BY id FOR UPDATE"',
-        '"WHERE id IN (:a, :b) FOR UPDATE"',
+        TRANSFERS,
+        "WHERE id IN (:a, :b) ORDER BY id FOR UPDATE",
+        "WHERE id IN (:a, :b) FOR UPDATE",
     ),
     Mutation(
-        "skip currency check",
-        "if source.currency != target.currency:",
-        "if False:",
+        "skip currency check", TRANSFERS, "if source.currency != target.currency:", "if False:"
     ),
-    Mutation(
-        "off-by-one in funds check",
-        "available < amount",
-        "available <= amount",
-    ),
+    Mutation("off-by-one in funds check", TRANSFERS, "available < amount", "available <= amount"),
     Mutation(
         "wrong balance_after for the sender",
+        TRANSFERS,
         "from_balance=from_balance,",
         "from_balance=from_balance + amount,",
     ),
 ]
 
+API_TESTS = ["tests/test_api.py", "tests/test_api_bola.py"]
+API_MUTATIONS = [
+    Mutation(
+        "any client can read any account",
+        ACCOUNTS,
+        "WHERE id = :id AND client_id = :client_id",
+        "WHERE id = :id",
+    ),
+    Mutation(
+        "ownership check of transfer accounts always passes",
+        ACCOUNTS,
+        "WHERE id IN :ids AND client_id = :client_id",
+        "WHERE id IN :ids",
+    ),
+    Mutation(
+        "any client can read any transfer",
+        QUERIES,
+        "WHERE id = :id AND client_id = :client_id",
+        "WHERE id = :id",
+    ),
+    Mutation(
+        "any client can reverse any transfer",
+        REVERSALS,
+        "if original is None or int(original.client_id) != client_id:",
+        "if original is None:",
+    ),
+    Mutation(
+        "request bodies accept unknown fields",
+        SCHEMAS,
+        'ConfigDict(extra="forbid")',
+        "ConfigDict()",
+    ),
+]
 
-def run_tests() -> tuple[int, list[str]]:
+SUITES = {
+    "service": (SERVICE_TESTS, SERVICE_MUTATIONS),
+    "api": (API_TESTS, API_MUTATIONS),
+}
+
+
+def run_tests(tests: list[str]) -> tuple[int, list[str]]:
     with tempfile.TemporaryDirectory() as storage:
         env = {
             **os.environ,
@@ -72,7 +108,7 @@ def run_tests() -> tuple[int, list[str]]:
                     sys.executable,
                     "-m",
                     "pytest",
-                    *TESTS,
+                    *tests,
                     "-q",
                     "-rf",
                     "--no-header",
@@ -98,49 +134,62 @@ def run_tests() -> tuple[int, list[str]]:
 
 
 def main() -> None:
+    suite = sys.argv[1] if len(sys.argv) > 1 else "service"
+    if suite not in SUITES:
+        raise SystemExit("suite must be 'service' or 'api'")
+    tests, mutations = SUITES[suite]
+
+    targets = sorted({m.path for m in mutations})
     status = subprocess.run(  # noqa: S603
-        ["git", "status", "--porcelain", "--", str(TARGET)],  # noqa: S607
+        ["git", "status", "--porcelain", "--", *map(str, targets)],  # noqa: S607
         capture_output=True,
         text=True,
         check=True,
     ).stdout
     if status.strip():
-        raise SystemExit(f"{TARGET} has uncommitted changes; commit or stash them first")
+        raise SystemExit(f"uncommitted changes in the target files:\n{status}")
 
-    original = TARGET.read_bytes()
-    source = original.decode("utf-8")
-    for mutation in MUTATIONS:
+    originals = {path: path.read_bytes() for path in targets}
+    for mutation in mutations:
+        source = originals[mutation.path].decode("utf-8")
         if source.count(mutation.old) != 1:
-            raise SystemExit(f"mutation '{mutation.name}': pattern not found exactly once")
+            raise SystemExit(
+                f"mutation '{mutation.name}': pattern not found exactly once in {mutation.path}"
+            )
 
     print("baseline run (no mutation)...", flush=True)
-    code, failed = run_tests()
+    code, failed = run_tests(tests)
     if code != 0:
         raise SystemExit(f"baseline fails, fix the tests first: {failed}")
     print("baseline: all tests pass\n", flush=True)
 
     results: list[tuple[str, str]] = []
     try:
-        for mutation in MUTATIONS:
+        for mutation in mutations:
             print(f"mutation: {mutation.name}...", flush=True)
-            mutated = source.replace(mutation.old, mutation.new, 1)
-            TARGET.write_bytes(mutated.encode("utf-8"))
-            code, failed = run_tests()
+            source = originals[mutation.path].decode("utf-8")
+            mutation.path.write_bytes(source.replace(mutation.old, mutation.new, 1).encode("utf-8"))
+            try:
+                code, failed = run_tests(tests)
+            finally:
+                mutation.path.write_bytes(originals[mutation.path])
             if code == 0:
                 verdict = "SURVIVED (all tests passed)"
-            elif code == 1 or code == -1:
+            elif code in (1, -1):
                 verdict = f"KILLED by {len(failed)} test(s): " + "; ".join(failed[:6])
             else:
                 verdict = f"ERROR (pytest exit code {code}), inspect manually"
             results.append((mutation.name, verdict))
             print(f"  -> {verdict}\n", flush=True)
     finally:
-        TARGET.write_bytes(original)
+        for path, content in originals.items():
+            path.write_bytes(content)
 
-    print("=== summary ===")
+    killed = sum(1 for _, verdict in results if verdict.startswith("KILLED"))
+    print(f"=== summary ({suite}): {killed} of {len(results)} killed ===")
     for name, verdict in results:
         print(f"{name}: {verdict}")
-    print("\nThe original file was restored; run `git status` to confirm.")
+    print("\nThe original files were restored; run `git status` to confirm.")
 
 
 if __name__ == "__main__":
