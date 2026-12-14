@@ -765,3 +765,103 @@ Compared with the original version, the final version showed:
 - Includes: 100 parallel holds, opposite holds (deadlock check), parallel
   captures with different and with the same key, capture racing with void,
   a hold racing with a transfer, parallel audited transfers.
+
+
+
+## 22. HTTP cost of the API
+
+- Commands:
+  - Service reference: `uv run python bench/service_transfer.py 2000`.
+  - API: `uv run python bench/api_bench.py 1000 http://127.0.0.1:8001`.
+  - Server: `uv run uvicorn ledger.main:app --host 127.0.0.1 --port 8001`
+    (one worker).
+  - Client and server on the same machine. Measured revision: `125917a`.
+    Service benchmark implementation: `eda1741`; API benchmark implementation:
+    `dc16792` (diagnostic output changes were uncommitted).
+- Sequential requests over one keep-alive connection; 100 warm-up requests
+  per API phase; 3 runs.
+- Service layer, system -> user transfer (reference, same session):
+  - Run 1: 66 tx/s, p50 14.00 ms, p95 20.61 ms, p99 29.22 ms.
+  - Run 2: 60 tx/s, p50 15.42 ms, p95 23.76 ms, p99 33.63 ms.
+  - Run 3: 62 tx/s, p50 15.29 ms, p95 21.59 ms, p99 33.14 ms.
+  - Median: 62 tx/s, p50 15.29 ms, p95 21.59 ms, p99 33.14 ms.
+- API, POST /v1/transfers a -> b, first execution:
+  - Run 1: 37 tx/s, p50 25.45 ms, p95 36.32 ms, p99 52.53 ms.
+  - Run 2: 36 tx/s, p50 26.10 ms, p95 36.52 ms, p99 54.16 ms.
+  - Run 3: 37 tx/s, p50 25.67 ms, p95 35.91 ms, p99 44.42 ms.
+  - Median: 37 tx/s, p50 25.67 ms, p95 36.32 ms, p99 52.53 ms.
+- API, POST /v1/transfers, stored results (idempotent replay):
+  - Run 1: 62 tx/s, p50 15.17 ms, p95 22.76 ms, p99 32.17 ms.
+  - Run 2: 62 tx/s, p50 15.22 ms, p95 21.11 ms, p99 33.01 ms.
+  - Run 3: 64 tx/s, p50 14.85 ms, p95 21.57 ms, p99 27.41 ms.
+  - Median: 62 tx/s, p50 15.17 ms, p95 21.57 ms, p99 32.17 ms.
+- API, GET /v1/accounts/{id}:
+  - Run 1: 88 tx/s, p50 10.76 ms, p95 15.49 ms, p99 19.79 ms.
+  - Run 2: 91 tx/s, p50 10.38 ms, p95 15.39 ms, p99 19.72 ms.
+  - Run 3: 90 tx/s, p50 10.53 ms, p95 15.14 ms, p99 21.85 ms.
+  - Median: 90 tx/s, p50 10.53 ms, p95 15.39 ms, p99 19.79 ms.
+- API, GET with an invalid key (401):
+  - Run 1: 94 tx/s, p50 10.01 ms, p95 15.02 ms, p99 21.28 ms.
+  - Run 2: 92 tx/s, p50 10.25 ms, p95 15.22 ms, p99 22.44 ms.
+  - Run 3: 92 tx/s, p50 10.31 ms, p95 15.17 ms, p99 23.48 ms.
+  - Median: 92 tx/s, p50 10.25 ms, p95 15.17 ms, p99 22.44 ms.
+- Delta of the API transfer vs the service reference:
+  throughput -40.3%, p95 +68.2%.
+- All three API runs returned the expected status codes in every phase:
+  201, 201, 200 and 401 respectively. Unexpected responses: 0.
+  Reconciliation: `ok=True` in all three runs.
+- Notes: the API adds JSON parsing and validation, two extra statements
+  (key lookup and ownership check), response serialization and the HTTP
+  stack; client and server compete for the same CPU. The split was not
+  profiled. The transfers differ (system -> user in the reference,
+  user -> user through the API).
+
+## 23. Authorization mutation check
+
+- Command: `uv run python bench/mutation_check.py api`.
+  Implementation commit: `1c49005`; measured revision: `125917a`.
+  Tests: `tests/test_api.py`, `tests/test_api_bola.py`.
+  Baseline passed.
+- Any client can read any account: KILLED by 1 test.
+- Ownership check of transfer accounts always passes: KILLED by 5 tests.
+- Any client can read any transfer: KILLED by 1 test.
+- Any client can reverse any transfer: KILLED by 1 test.
+- Request bodies accept unknown fields: KILLED by 3 tests.
+- Killed: 5 of 5. Survived: 0.
+- Authorization attacks tested: 7 (read account, steal from an account,
+  push into an account, move between foreign accounts, draw from a system
+  account, read a transfer, reverse a transfer).
+  Each attack against a foreign object and a missing object returned
+  the same 404 status and error code. Database snapshots were unchanged:
+  7 of 7 passed.
+- Owner controls: 6 of 6 operations succeeded for the owning client.
+  Access to a system account was separately rejected, including for
+  an authenticated client.
+
+## 24. API stability and coverage
+
+- Command:
+  `uv run pytest tests/test_api.py tests/test_api_bola.py --count=20 -q`.
+  Result: 1380 passed, 0 failed.
+- Includes 20 concurrent identical POST requests in
+  `test_20_parallel_identical_requests_create_one_transfer`:
+  one transfer is created, all 20 responses return 201, 19 responses
+  carry `Idempotent-Replayed: true`, and the source balance is debited once.
+- Coverage command:
+  `uv run pytest --cov=ledger --cov-report=term-missing -q`.
+  Result: 229 passed; total coverage: 93% (793 statements, 54 missed).
+- Modules below 100% coverage:
+  - `api/accounts.py`: 93%.
+  - `api/deps.py`: 86%.
+  - `api/middleware.py`: 91%.
+  - `api/transfers.py`: 84%.
+  - `cli.py`: 67%.
+  - `db/session.py`: 78%.
+  - `services/accounts.py`: 83%.
+  - `services/clients.py`: 82%.
+  - `services/idempotency.py`: 94%.
+  - `services/queries.py`: 84%.
+  - `services/reconciliation.py`: 97%.
+  - `services/reversals.py`: 98%.
+  - `services/transfers.py`: 99%.
+- Coverage gaps identify unexecuted lines, not necessarily defects.

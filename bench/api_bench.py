@@ -89,17 +89,41 @@ async def main(n: int, base_url: str) -> None:
         ) -> None:
             for i in range(WARMUP):
                 await op(-1 - i)
+
             print(f"{title}:")
             latencies: list[float] = []
             wrong = 0
+            status_counts: dict[int, int] = {}
+            first_unexpected: tuple[int, str] | None = None
+
             started = time.perf_counter()
+
             for i in range(n):
                 t0 = time.perf_counter()
                 response = await op(i)
                 latencies.append(time.perf_counter() - t0)
-                wrong += response.status_code != expected
+
+                status_counts[response.status_code] = status_counts.get(response.status_code, 0) + 1
+
+                if response.status_code != expected:
+                    wrong += 1
+                    if first_unexpected is None:
+                        first_unexpected = (
+                            response.status_code,
+                            response.text[:500],
+                        )
+
             report(n, time.perf_counter() - started, latencies)
-            print(f"responses with an unexpected status: {wrong}\n")
+            print(f"expected status: {expected}")
+            print(f"actual statuses: {status_counts}")
+            print(f"responses with an unexpected status: {wrong}")
+
+            if first_unexpected is not None:
+                status, body = first_unexpected
+                print(f"first unexpected response: HTTP {status}")
+                print(f"response body: {body}")
+
+            print()
 
         await phase(
             "POST /v1/transfers (first execution)",
