@@ -141,6 +141,12 @@ async def store_response(
     )
 
 
+ACCOUNT_LOCK_QUERY = (
+    "SELECT id, currency, balance, held, allow_negative FROM accounts "
+    "WHERE id IN (:a, :b) ORDER BY id FOR UPDATE"
+)
+
+
 async def _execute_transfer(
     session: AsyncSession,
     *,
@@ -158,10 +164,7 @@ async def _execute_transfer(
     # Lock both rows in ascending id order, whatever the transfer direction.
     rows = (
         await session.execute(
-            text(
-                "SELECT id, currency, balance, held, allow_negative FROM accounts "
-                "WHERE id IN (:a, :b) ORDER BY id FOR UPDATE"
-            ),
+            text(ACCOUNT_LOCK_QUERY),
             {"a": from_account_id, "b": to_account_id},
         )
     ).all()

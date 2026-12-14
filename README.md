@@ -66,22 +66,23 @@ What the system promises, and what enforces it.
   be applied twice and fails if the receiver already spent the money (service,
   backed by a unique constraint). In a sequential benchmark, 1,000 reversals
   completed at a median throughput of 62 tx/s, with p95 latency of 21.95 ms.
-- **The ledger can verify itself.** `uv run python -m ledger.cli reconcile` checks
-  balances against entries, running balances, zero sums, reversals and empty
-  transfers on one consistent snapshot and exits with 1 on any violation.
-  Reconciliation checked 1,000,000 entries in a median of 3.13 s across three
-  runs. Benchmarks also confirmed detection of injected balance and entry
-  corruption.
-  - **Money can be reserved first.** Holds reserve funds in `accounts.held`,
+- **The ledger can verify itself.** `uv run python -m ledger.cli reconcile` runs 12 checks
+  on one consistent snapshot (balances against entries, running balances, zero sums,
+  reversals, empty transfers, audit rows, held amounts and holds) and exits with 1 on any
+  violation. On 1,000,000 entries it took a median of 3.34 s over three runs, and injected
+  corruption of a balance, a running balance and an entry amount was detected.
+- **Money can be reserved first.** Holds reserve funds in `accounts.held`,
   making them unavailable for transfers and reversals. Each hold can be
   captured or voided only once (service-layer validation, database
   constraints and triggers).
-
 - **Every financial operation leaves an immutable audit trail.** The audit
   record captures who initiated the operation, when it happened, and its
   idempotency key and request ID. It is written in the same database
   transaction as the operation (service layer and database triggers),
   with consistency verified by reconciliation.
+- **Clients are isolated.** Every account and transfer is reachable only with its
+  owner's API key; foreign and missing objects give identical 404 answers (API layer,
+  verified by authorization tests and a mutation check).
 
 Evidence includes concurrency tests, property-based tests against a model, mutation testing and benchmark results.
 
@@ -98,6 +99,72 @@ The benchmark covers three scenarios:
 - `disjoint`: clients operate on separate accounts.
 - `hot`: all clients debit the same system account.
 - `opposite`: clients perform transfers between shared accounts.
+
+## HTTP API
+
+Interactive documentation: http://127.0.0.1:8000/docs
+
+Start the API locally:
+
+```bash
+uv run uvicorn ledger.main:app --reload
+```
+
+Create a client and an API key (the key is shown only once), then call the API:
+
+```bash
+uv run python -m ledger.cli create-client --name demo
+```
+
+Save the generated API key in the `KEY` environment variable before making requests.
+
+```bash
+curl -s -X POST http://127.0.0.1:8000/v1/accounts \
+  -H "Authorization: Bearer $KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"currency":"USD"}'
+
+uv run python -m ledger.cli fund --account-id 1 --amount 100000
+
+curl -s -X POST http://127.0.0.1:8000/v1/transfers \
+  -H "Authorization: Bearer $KEY" \
+  -H "Idempotency-Key: demo-1" \
+  -H "Content-Type: application/json" \
+  -d '{"from_account_id":1,"to_account_id":2,"amount":2500}'
+```
+
+Available endpoints:
+
+- `POST /v1/accounts`, `GET /v1/accounts/{id}`
+- `POST /v1/transfers`, `GET /v1/transfers/{id}`
+- `POST /v1/transfers/{id}/reversal`
+
+API behavior:
+
+- Authenticate with an API key using the `Authorization: Bearer <key>` header.
+- Every state-changing request requires an `Idempotency-Key` header. Repeating
+  a request with the same key and payload returns the stored result with
+  `Idempotent-Replayed: true`.
+- Reusing an idempotency key with a different payload is rejected.
+- A client can access only its own accounts and transfers. Requests for another
+  client's objects return the same `404` response as requests for missing objects.
+- System accounts are not accessible through the client API.
+- Errors use a consistent response shape:
+  `{"error": {"code": "...", "message": "..."}}`.
+- Request IDs are included for request correlation; they are not idempotency keys.
+
+### Current limitations
+
+- API keys are created per client and shown only once. The database stores their
+  SHA-256 hashes, not the plaintext keys.
+- The current implementation supports one API key per client. Key rotation and
+  revocation are not implemented.
+- There is no application-level rate limiting.
+- Account ownership cannot be transferred through the API.
+- Account creation does not support idempotency.
+- IDs are sequential and should not be treated as secrets or authorization tokens.
+- Demo funding is an administrative CLI operation, not a public API endpoint.
+- This is a portfolio project, not a production-ready banking system.
 
 ### Results
 
@@ -130,8 +197,10 @@ Full methodology, measurements and limitations are documented in [docs/benchmark
 ## Known limitations
 
 - Uses a single PostgreSQL instance; no sharding or replication.
-- Authentication and account ownership checks are not implemented yet.
-- Transfer operations are not exposed through HTTP endpoints yet.
+- Accounts, transfers and reversals are exposed through HTTP; holds and statements are
+  not exposed yet. No rate limiting, key rotation or revocation; one key per client.
+- Ids are sequential and guessable (ownership checks make this harmless).
+- Account creation is not idempotent.
 - Holds, reversals, the audit log and the reconciliation command are not exposed
   through HTTP endpoints yet. Holds have no expiry and no partial capture; a capture
   cannot be reversed.

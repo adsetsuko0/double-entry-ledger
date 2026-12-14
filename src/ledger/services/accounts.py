@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import datetime
 
-from sqlalchemy import select
+from sqlalchemy import bindparam, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ledger.db.models import Account
@@ -38,3 +41,52 @@ async def get_balance(session: AsyncSession, account_id: int) -> int:
     if balance is None:
         raise AccountNotFound(f"account {account_id} not found")
     return int(balance)
+
+
+@dataclass(frozen=True)
+class AccountView:
+    id: int
+    currency: str
+    balance: int
+    held: int
+    available: int
+    created_at: datetime
+
+
+OWNED_SQL = text("SELECT id FROM accounts WHERE id IN :ids AND client_id = :client_id").bindparams(
+    bindparam("ids", expanding=True)
+)
+
+
+async def get_account_view(session: AsyncSession, client_id: int, account_id: int) -> AccountView:
+    """Read an account of this client; someone else's account looks like a missing one."""
+    row = (
+        await session.execute(
+            text(
+                "SELECT id, currency, balance, held, created_at FROM accounts "
+                "WHERE id = :id AND client_id = :client_id"
+            ),
+            {"id": account_id, "client_id": client_id},
+        )
+    ).first()
+    if row is None:
+        raise AccountNotFound(f"account {account_id} not found")
+    balance, held = int(row.balance), int(row.held)
+    return AccountView(
+        id=int(row.id),
+        currency=str(row.currency),
+        balance=balance,
+        held=held,
+        available=balance - held,
+        created_at=row.created_at,
+    )
+
+
+async def ensure_owned(session: AsyncSession, client_id: int, account_ids: Sequence[int]) -> None:
+    """Require that every account belongs to the client (system accounts never do)."""
+    wanted = sorted(set(account_ids))
+    result = await session.execute(OWNED_SQL, {"ids": wanted, "client_id": client_id})
+    owned = {int(account_id) for account_id in result.scalars()}
+    for account_id in wanted:
+        if account_id not in owned:
+            raise AccountNotFound(f"account {account_id} not found")
