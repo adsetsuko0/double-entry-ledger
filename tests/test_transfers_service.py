@@ -80,6 +80,12 @@ async def do_transfer(
         )
 
 
+def test_account_locks_are_ordered_by_id() -> None:
+    query = " ".join(transfers_module.ACCOUNT_LOCK_QUERY.upper().split())
+
+    assert "ORDER BY ID FOR UPDATE" in query
+
+
 async def test_transfer_moves_money_and_writes_entries(session_factory: Factory) -> None:
     client_id = await seed_client(session_factory)
     a = await seed_account(session_factory, client_id, balance=1000)
