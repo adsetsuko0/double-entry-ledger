@@ -66,13 +66,12 @@ What the system promises, and what enforces it.
   be applied twice and fails if the receiver already spent the money (service,
   backed by a unique constraint). In a sequential benchmark, 1,000 reversals
   completed at a median throughput of 62 tx/s, with p95 latency of 21.95 ms.
-- **The ledger can verify itself.** `uv run python -m ledger.cli reconcile` checks
-  balances against entries, running balances, zero sums, reversals and empty
-  transfers on one consistent snapshot and exits with 1 on any violation.
-  Reconciliation checked 1,000,000 entries in a median of 3.13 s across three
-  runs. Benchmarks also confirmed detection of injected balance and entry
-  corruption.
-  - **Money can be reserved first.** Holds reserve funds in `accounts.held`,
+- **The ledger can verify itself.** `uv run python -m ledger.cli reconcile` runs 12 checks
+  on one consistent snapshot (balances against entries, running balances, zero sums,
+  reversals, empty transfers, audit rows, held amounts and holds) and exits with 1 on any
+  violation. On 1,000,000 entries it took a median of 3.34 s over three runs, and injected
+  corruption of a balance, a running balance and an entry amount was detected.
+- **Money can be reserved first.** Holds reserve funds in `accounts.held`,
   making them unavailable for transfers and reversals. Each hold can be
   captured or voided only once (service-layer validation, database
   constraints and triggers).

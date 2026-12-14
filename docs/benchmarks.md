@@ -634,17 +634,6 @@ Throughput is the median across three runs; the range shows the minimum and maxi
 - Each version used a separate database with the schema corresponding
   to its Alembic revision. The benchmark reset only its dedicated database.
 
-## 18. Cost of the audit log and holds
-
-- Command: `uv run python bench/service_transfer.py 2000`.
-- Workload: 100 warm-up transfers followed by 2,000 measured
-  sequential transfers through the service layer.
-- Each operation uses a new SQLAlchemy async session.
-- Two runs per code version, performed in one benchmarking session
-  on the same machine and PostgreSQL instance.
-- Each version used a separate database with the schema corresponding
-  to its Alembic revision. The benchmark reset only its dedicated database.
-
 ### Results
 
 | Version | Commit | Run | Throughput | p50 | p95 | p99 |
