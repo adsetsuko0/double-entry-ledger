@@ -25,6 +25,8 @@ from ledger.domain.errors import (
     InsufficientFunds,
     InvalidAmount,
     InvalidCurrency,
+    InvalidCursor,
+    InvalidFilter,
     LedgerError,
     SameAccountTransfer,
     TransferNotFound,
@@ -44,6 +46,8 @@ STATUS_BY_ERROR: dict[type[LedgerError], int] = {
     InvalidCurrency: 422,
     SameAccountTransfer: 422,
     TransferNotReversible: 422,
+    InvalidCursor: 422,
+    InvalidFilter: 422,
 }
 
 HTTP_ERROR_CODES = {404: "not_found", 405: "method_not_allowed"}

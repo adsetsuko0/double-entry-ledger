@@ -62,3 +62,11 @@ class HoldNotFound(LedgerError):
 
 class HoldNotActive(LedgerError):
     code = "hold_not_active"
+
+
+class InvalidCursor(LedgerError):
+    code = "invalid_cursor"
+
+
+class InvalidFilter(LedgerError):
+    code = "invalid_filter"

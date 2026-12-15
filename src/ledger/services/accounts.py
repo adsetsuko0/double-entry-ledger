@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ledger.db.models import Account
 from ledger.domain.errors import AccountNotFound, InvalidCurrency
+from ledger.services.pagination import decode_cursor, encode_cursor
 
 CURRENCY_PATTERN = re.compile(r"[A-Z]{3}")
 
@@ -90,3 +91,40 @@ async def ensure_owned(session: AsyncSession, client_id: int, account_ids: Seque
     for account_id in wanted:
         if account_id not in owned:
             raise AccountNotFound(f"account {account_id} not found")
+
+
+@dataclass(frozen=True)
+class AccountPage:
+    items: list[AccountView]
+    next_cursor: str | None
+
+
+LIST_SQL = text(
+    "SELECT id, currency, balance, held, created_at FROM accounts "
+    "WHERE client_id = :client_id AND id > :cursor_id ORDER BY id LIMIT :limit"
+)
+
+
+async def list_accounts(
+    session: AsyncSession, client_id: int, *, limit: int = 50, cursor: str | None = None
+) -> AccountPage:
+    """The accounts of one client by ascending id; the cursor is the last id of the page."""
+    cursor_id = 0 if cursor is None else decode_cursor(cursor)
+    rows = (
+        await session.execute(
+            LIST_SQL, {"client_id": client_id, "cursor_id": cursor_id, "limit": limit + 1}
+        )
+    ).all()
+    items = [
+        AccountView(
+            id=int(row.id),
+            currency=str(row.currency),
+            balance=int(row.balance),
+            held=int(row.held),
+            available=int(row.balance) - int(row.held),
+            created_at=row.created_at,
+        )
+        for row in rows[:limit]
+    ]
+    next_cursor = encode_cursor(items[-1].id) if len(rows) > limit else None
+    return AccountPage(items, next_cursor)

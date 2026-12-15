@@ -44,6 +44,12 @@ PROTECTED = [
     ("POST", "/v1/transfers", {"from_account_id": 1, "to_account_id": 2, "amount": 1}),
     ("GET", "/v1/transfers/1", None),
     ("POST", "/v1/transfers/1/reversal", None),
+    ("GET", "/v1/accounts", None),
+    ("GET", "/v1/accounts/1/entries", None),
+    ("POST", "/v1/holds", {"source_account_id": 1, "destination_account_id": 2, "amount": 1}),
+    ("GET", "/v1/holds/1", None),
+    ("POST", "/v1/holds/1/capture", None),
+    ("POST", "/v1/holds/1/void", None),
 ]
 
 

@@ -2,6 +2,7 @@ from fastapi import FastAPI
 
 from ledger.api.accounts import router as accounts_router
 from ledger.api.errors import register_error_handlers
+from ledger.api.holds import router as holds_router
 from ledger.api.middleware import RequestIdMiddleware
 from ledger.api.transfers import router as transfers_router
 
@@ -17,6 +18,7 @@ app.add_middleware(RequestIdMiddleware)
 register_error_handlers(app)
 app.include_router(accounts_router)
 app.include_router(transfers_router)
+app.include_router(holds_router)
 
 
 @app.get("/health", tags=["service"])

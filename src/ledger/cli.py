@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
+from pathlib import Path
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -78,6 +80,9 @@ async def _run(args: argparse.Namespace) -> int:
         if args.command == "create-client":
             return await run_create_client(SessionFactory, str(args.name))
 
+        if args.command == "export-openapi":
+            return run_export_openapi(str(args.out))
+
         return await run_fund(
             SessionFactory,
             int(args.account_id),
@@ -101,7 +106,20 @@ def main(argv: list[str] | None = None) -> None:
     fund_parser.add_argument("--account-id", type=int, required=True)
     fund_parser.add_argument("--amount", type=int, required=True)
 
+    export_parser = subcommands.add_parser("export-openapi", help="write the OpenAPI schema")
+    export_parser.add_argument("--out", default="docs/openapi.json")
+
     raise SystemExit(asyncio.run(_run(parser.parse_args(argv))))
+
+
+def run_export_openapi(path: str) -> int:
+    from ledger.main import app  # imported here: the other commands do not need the web app
+
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(app.openapi(), indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    print(f"wrote {target}")
+    return 0
 
 
 if __name__ == "__main__":

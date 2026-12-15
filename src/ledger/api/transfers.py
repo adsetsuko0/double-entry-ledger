@@ -2,6 +2,8 @@ from fastapi import APIRouter, Response
 
 from ledger.api.deps import CurrentClient, IdempotencyKey, Session, TransferPath
 from ledger.api.schemas import (
+    COMMON_ERRORS,
+    CONFLICT,
     NOT_FOUND,
     EntryResponse,
     TransferCreate,
@@ -13,7 +15,7 @@ from ledger.services.queries import get_transfer_view
 from ledger.services.reversals import reverse_transfer
 from ledger.services.transfers import TransferResult, transfer
 
-router = APIRouter(prefix="/v1/transfers", tags=["transfers"])
+router = APIRouter(prefix="/v1/transfers", tags=["transfers"], responses=COMMON_ERRORS)
 
 
 def to_response(result: TransferResult, response: Response) -> TransferResponse:
@@ -32,7 +34,7 @@ def to_response(result: TransferResult, response: Response) -> TransferResponse:
     status_code=201,
     response_model=TransferResponse,
     summary="Transfer money between two of your accounts",
-    responses=NOT_FOUND,
+    responses={**NOT_FOUND, **CONFLICT},
 )
 async def create_transfer(
     body: TransferCreate,
@@ -85,7 +87,7 @@ async def read_transfer(
     status_code=201,
     response_model=TransferResponse,
     summary="Reverse a transfer with mirrored entries",
-    responses=NOT_FOUND,
+    responses={**NOT_FOUND, **CONFLICT},
 )
 async def reverse(
     transfer_id: TransferPath,

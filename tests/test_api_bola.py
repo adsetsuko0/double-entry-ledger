@@ -17,10 +17,14 @@ import pytest
 from tests.api_helpers import (
     Headers,
     funded_account,
+    get_statement,
     make_api_client,
     open_account,
+    post_capture,
+    post_hold,
     post_reversal,
     post_transfer,
+    post_void,
 )
 from tests.service_helpers import Factory, count_rows, fetch_rows, fund, seed_system_account
 
@@ -41,6 +45,7 @@ class Ids:
     own_account: int  # an account of the attacker (client B)
     system_account: int
     transfer: int  # a transfer of client A
+    hold: int  # an active hold of client A
 
 
 @dataclass(frozen=True)
@@ -60,6 +65,10 @@ def key() -> str:
 
 async def read_account(api: httpx.AsyncClient, headers: Headers, ids: Ids) -> httpx.Response:
     return await api.get(f"/v1/accounts/{ids.account}", headers=headers)
+
+
+async def read_statement(api: httpx.AsyncClient, headers: Headers, ids: Ids) -> httpx.Response:
+    return await get_statement(api, headers, ids.account)
 
 
 async def steal_from_account(api: httpx.AsyncClient, headers: Headers, ids: Ids) -> httpx.Response:
@@ -92,16 +101,45 @@ async def reverse_foreign_transfer(
     return await post_reversal(api, headers, key(), ids.transfer)
 
 
+async def hold_foreign_money(api: httpx.AsyncClient, headers: Headers, ids: Ids) -> httpx.Response:
+    return await post_hold(api, headers, key(), ids.account, ids.own_account, 10)
+
+
+async def hold_into_foreign_account(
+    api: httpx.AsyncClient, headers: Headers, ids: Ids
+) -> httpx.Response:
+    return await post_hold(api, headers, key(), ids.own_account, ids.account, 10)
+
+
+async def capture_foreign_hold(
+    api: httpx.AsyncClient, headers: Headers, ids: Ids
+) -> httpx.Response:
+    return await post_capture(api, headers, key(), ids.hold)
+
+
+async def void_foreign_hold(api: httpx.AsyncClient, headers: Headers, ids: Ids) -> httpx.Response:
+    return await post_void(api, headers, key(), ids.hold)
+
+
+async def read_foreign_hold(api: httpx.AsyncClient, headers: Headers, ids: Ids) -> httpx.Response:
+    return await api.get(f"/v1/holds/{ids.hold}", headers=headers)
+
+
 ATTACKS: list[tuple[Attack, str]] = [
     (read_account, "account_not_found"),
+    (read_statement, "account_not_found"),
     (steal_from_account, "account_not_found"),
     (push_into_account, "account_not_found"),
     (move_between_foreign_accounts, "account_not_found"),
     (draw_from_system_account, "account_not_found"),
     (read_transfer, "transfer_not_found"),
     (reverse_foreign_transfer, "transfer_not_found"),
+    (hold_foreign_money, "account_not_found"),
+    (hold_into_foreign_account, "account_not_found"),
+    (capture_foreign_hold, "hold_not_found"),
+    (void_foreign_hold, "hold_not_found"),
+    (read_foreign_hold, "hold_not_found"),
 ]
-ATTACK_IDS = [attack.__name__ for attack, _ in ATTACKS]
 
 
 async def build_world(api: httpx.AsyncClient, f: Factory) -> World:
@@ -110,24 +148,28 @@ async def build_world(api: httpx.AsyncClient, f: Factory) -> World:
     a1 = await funded_account(api, f, a_client, a_headers, 1000)
     a2 = await open_account(api, a_headers)
     transfer_id = (await post_transfer(api, a_headers, key(), a1, a2, 100)).json()["transfer_id"]
+    hold_id = (await post_hold(api, a_headers, key(), a1, a2, 50)).json()["hold_id"]
     b1 = await open_account(api, b_headers)
     system = await seed_system_account(f)
     await fund(f, b_client, system, b1, 1000)
     return World(
         a_headers=a_headers,
         b_headers=b_headers,
-        real=Ids(a1, a2, b1, system, transfer_id),
-        missing=Ids(MISSING, MISSING + 1, b1, MISSING + 2, MISSING + 3),
+        real=Ids(a1, a2, b1, system, transfer_id, hold_id),
+        missing=Ids(MISSING, MISSING + 1, b1, MISSING + 2, MISSING + 3, MISSING + 4),
     )
 
 
 async def snapshot(f: Factory) -> tuple[object, ...]:
     accounts = await fetch_rows(f, "SELECT id, balance, held FROM accounts ORDER BY id")
+    holds = await fetch_rows(f, "SELECT id, status FROM holds ORDER BY id")
     counts = [await count_rows(f, query) for query in COUNT_QUERIES]
-    return (accounts, counts)
+    return (accounts, holds, counts)
 
 
-@pytest.mark.parametrize(("attack", "code"), ATTACKS, ids=ATTACK_IDS)
+@pytest.mark.parametrize(
+    ("attack", "code"), ATTACKS, ids=[attack.__name__ for attack, _ in ATTACKS]
+)
 async def test_foreign_objects_are_indistinguishable_from_missing_ones(
     api: httpx.AsyncClient, session_factory: Factory, attack: Attack, code: str
 ) -> None:
@@ -159,6 +201,7 @@ async def test_the_same_operations_work_for_the_owner(
         own_account=world.real.other_account,
         system_account=world.real.system_account,
         transfer=world.real.transfer,
+        hold=world.real.hold,
     )
 
     response = await attack(api, world.a_headers, ids)
