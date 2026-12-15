@@ -1,6 +1,6 @@
 from typing import Annotated
 
-from fastapi import Depends, Header, Path
+from fastapi import Depends, Header, Path, Query
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -19,6 +19,15 @@ Session = Annotated[AsyncSession, Depends(get_session)]
 
 AccountPath = Annotated[int, Path(gt=0, le=MAX_ROW_ID, description="Account id")]
 TransferPath = Annotated[int, Path(gt=0, le=MAX_ROW_ID, description="Transfer id")]
+
+
+HoldPath = Annotated[int, Path(gt=0, le=MAX_ROW_ID, description="Hold id")]
+
+PageLimit = Annotated[int, Query(ge=1, le=200, description="Page size")]
+PageCursor = Annotated[
+    str | None,
+    Query(max_length=200, description="Opaque cursor: the `next_cursor` of the previous page"),
+]
 
 IdempotencyKey = Annotated[
     str,

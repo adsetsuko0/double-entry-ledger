@@ -83,6 +83,9 @@ What the system promises, and what enforces it.
 - **Clients are isolated.** Every account and transfer is reachable only with its
   owner's API key; foreign and missing objects give identical 404 answers (API layer,
   verified by authorization tests and a mutation check).
+- **Statements are cheap at any depth and stable under writes.** Keyset pagination by
+  entry id: a page costs the same however deep it is, and new entries do not shift
+  pages already read (service, index `(account_id, id)`; measured in docs/benchmarks.md).
 
 Evidence includes concurrency tests, property-based tests against a model, mutation testing and benchmark results.
 
@@ -133,32 +136,64 @@ curl -s -X POST http://127.0.0.1:8000/v1/transfers \
   -d '{"from_account_id":1,"to_account_id":2,"amount":2500}'
 ```
 
-Available endpoints:
+### Account statements
 
-- `POST /v1/accounts`, `GET /v1/accounts/{id}`
-- `POST /v1/transfers`, `GET /v1/transfers/{id}`
-- `POST /v1/transfers/{id}/reversal`
+Statements are returned newest first, ordered by entry ID. Pagination uses an opaque cursor. Follow `next_cursor` until it is `null`.
 
-API behavior:
+```bash
+# First page: up to 50 transfer entries
+curl -s "http://127.0.0.1:8000/v1/accounts/1/entries?limit=50&kind=transfer" \
+  -H "Authorization: Bearer $KEY"
+
+# Next page: use the next_cursor value from the previous response
+curl -s "http://127.0.0.1:8000/v1/accounts/1/entries?limit=50&cursor=$CURSOR" \
+  -H "Authorization: Bearer $KEY"
+```
+
+Statement query parameters:
+
+- `limit`: page size (1–200, default 50).
+- `cursor`: opaque pagination cursor returned as `next_cursor`.
+- `kind`: filter by entry kind (`transfer`, `reversal` or `capture`).
+- `created_from`: inclusive lower bound; must include a timezone.
+- `created_to`: exclusive upper bound; must include a timezone.
+
+### Available endpoints
+
+- `GET /v1/accounts` — list your accounts.
+- `GET /v1/accounts/{id}` — retrieve an account.
+- `GET /v1/accounts/{id}/entries` — retrieve an account statement.
+- `POST /v1/accounts` — create an account.
+- `POST /v1/transfers` — create a transfer.
+- `GET /v1/transfers/{id}` — retrieve a transfer.
+- `POST /v1/transfers/{id}/reversal` — reverse a transfer.
+- `POST /v1/holds` — create a hold.
+- `POST /v1/holds/{id}/capture` — capture a hold.
+- `POST /v1/holds/{id}/void` — void a hold.
+- `GET /v1/holds/{id}` — retrieve a hold.
+
+### API behavior
 
 - Authenticate with an API key using the `Authorization: Bearer <key>` header.
-- Every state-changing request requires an `Idempotency-Key` header. Repeating
-  a request with the same key and payload returns the stored result with
-  `Idempotent-Replayed: true`.
+- Every state-changing request requires an `Idempotency-Key` header. Repeating a request with the same key and payload returns the stored result with `Idempotent-Replayed: true`.
 - Reusing an idempotency key with a different payload is rejected.
-- A client can access only its own accounts and transfers. Requests for another
-  client's objects return the same `404` response as requests for missing objects.
+- A client can access only its own accounts, transfers and holds. Requests for another client's objects return the same `404` response as requests for missing objects.
 - System accounts are not accessible through the client API.
-- Errors use a consistent response shape:
-  `{"error": {"code": "...", "message": "..."}}`.
+- Errors use a consistent response shape: `{"error": {"code": "...", "message": "..."}}`.
 - Request IDs are included for request correlation; they are not idempotency keys.
+
+### OpenAPI schema
+
+The OpenAPI schema is committed as [docs/openapi.json](docs/openapi.json). Regenerate it with:
+
+```bash
+uv run python -m ledger.cli export-openapi --out docs/openapi.json
+```
 
 ### Current limitations
 
-- API keys are created per client and shown only once. The database stores their
-  SHA-256 hashes, not the plaintext keys.
-- The current implementation supports one API key per client. Key rotation and
-  revocation are not implemented.
+- API keys are created per client and shown only once. The database stores their SHA-256 hashes, not the plaintext keys.
+- The current implementation supports one API key per client. Key rotation and revocation are not implemented.
 - There is no application-level rate limiting.
 - Account ownership cannot be transferred through the API.
 - Account creation does not support idempotency.
@@ -166,44 +201,15 @@ API behavior:
 - Demo funding is an administrative CLI operation, not a public API endpoint.
 - This is a portfolio project, not a production-ready banking system.
 
-### Results
-
-The benchmark ran 81 runs: 27 configurations (3 scenarios × 3 client counts × 3 strategies), 3 repetitions each.
-
-With 50 clients competing for a hot account:
-
-- Pessimistic: **150.3 tx/s**
-- Optimistic: 41.2 tx/s
-- Serializable: 34.7 tx/s
-
-With 50 clients performing opposite transfers:
-
-- Pessimistic: **193.3 tx/s**
-- Optimistic: 77.1 tx/s
-- Serializable: 56.2 tx/s
-
-With disjoint accounts and 50 clients, all three strategies performed similarly, between 902.8 and 919.6 tx/s.
-
-All 81 runs passed their invariant checks.
-
-### Decision
-
-Ordered pessimistic locking was selected as the default concurrency strategy.
-
-It performed best under contention, required no retries in the measured hot and opposite scenarios, and provides a straightforward way to avoid deadlocks between transfers by acquiring locks in a consistent order.
-
-Full methodology, measurements and limitations are documented in [docs/benchmarks.md](docs/benchmarks.md). The decision record is available in [docs/adr/0003-locking-strategy.md](docs/adr/0003-locking-strategy.md).
-
 ## Known limitations
 
 - Uses a single PostgreSQL instance; no sharding or replication.
-- Accounts, transfers and reversals are exposed through HTTP; holds and statements are
-  not exposed yet. No rate limiting, key rotation or revocation; one key per client.
-- Ids are sequential and guessable (ownership checks make this harmless).
+- No application-level rate limiting, API key rotation or revocation; one key per client.
+- IDs are sequential and guessable (ownership checks enforce access control).
 - Account creation is not idempotent.
-- Holds, reversals, the audit log and the reconciliation command are not exposed
-  through HTTP endpoints yet. Holds have no expiry and no partial capture; a capture
-  cannot be reversed.
+- Accounts, transfers, reversals, holds and statements are exposed through HTTP. No rate
+  limiting (an in-memory limiter would work per process), key rotation or revocation; one
+  key per client.
 - Idempotency keys are not cleaned up automatically. Replays return the original result, including the balances recorded by the first execution.
 - The concurrency benchmark does not include idempotency or insufficient-funds checks. Accounts are funded so that the funds check does not affect the comparison.
 - Benchmark results come from one Windows machine running Docker on WSL2. They are useful for comparing strategies under the same conditions, not as production throughput guarantees.

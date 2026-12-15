@@ -15,6 +15,8 @@ from ledger.domain.errors import (
     InsufficientFunds,
     InvalidAmount,
     InvalidCurrency,
+    InvalidCursor,
+    InvalidFilter,
     LedgerError,
     SameAccountTransfer,
     TransferNotFound,
@@ -37,6 +39,8 @@ from ledger.domain.errors import (
         (TransferNotReversible("x"), 422, "transfer_not_reversible"),
         (HoldNotFound("x"), 404, "hold_not_found"),
         (HoldNotActive("x"), 409, "hold_not_active"),
+        (InvalidCursor("x"), 422, "invalid_cursor"),
+        (InvalidFilter("x"), 422, "invalid_filter"),
     ],
 )
 async def test_error_is_mapped_to_status_and_body(

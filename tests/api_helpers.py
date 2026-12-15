@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Any
+
 import httpx
 from sqlalchemy import text
 
@@ -55,3 +57,53 @@ async def post_reversal(
     return await api.post(
         f"/v1/transfers/{transfer_id}/reversal", headers={**headers, "Idempotency-Key": key}
     )
+
+
+async def get_statement(
+    api: httpx.AsyncClient, headers: Headers, account_id: int, **params: Any
+) -> httpx.Response:
+    return await api.get(f"/v1/accounts/{account_id}/entries", params=params, headers=headers)
+
+
+async def walk_statement(
+    api: httpx.AsyncClient, headers: Headers, account_id: int, limit: int, **filters: Any
+) -> list[list[dict[str, Any]]]:
+    """Follow next_cursor to the end and return the pages (each a list of items)."""
+    pages: list[list[dict[str, Any]]] = []
+    cursor: str | None = None
+    while True:
+        params: dict[str, Any] = {"limit": limit, **filters}
+        if cursor is not None:
+            params["cursor"] = cursor
+        response = await get_statement(api, headers, account_id, **params)
+        assert response.status_code == 200, response.text
+        body = response.json()
+        pages.append(body["items"])
+        cursor = body["next_cursor"]
+        if cursor is None:
+            return pages
+        assert len(pages) < 1000, "pagination does not terminate"
+
+
+async def post_hold(
+    api: httpx.AsyncClient, headers: Headers, key: str, src: int, dst: int, amount: int
+) -> httpx.Response:
+    return await api.post(
+        "/v1/holds",
+        json={"source_account_id": src, "destination_account_id": dst, "amount": amount},
+        headers={**headers, "Idempotency-Key": key},
+    )
+
+
+async def post_capture(
+    api: httpx.AsyncClient, headers: Headers, key: str, hold_id: int
+) -> httpx.Response:
+    return await api.post(
+        f"/v1/holds/{hold_id}/capture", headers={**headers, "Idempotency-Key": key}
+    )
+
+
+async def post_void(
+    api: httpx.AsyncClient, headers: Headers, key: str, hold_id: int
+) -> httpx.Response:
+    return await api.post(f"/v1/holds/{hold_id}/void", headers={**headers, "Idempotency-Key": key})

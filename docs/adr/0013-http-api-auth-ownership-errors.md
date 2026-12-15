@@ -110,3 +110,26 @@ input before it reaches the database.
 - **Opaque UUID IDs:** these would make enumeration harder but require a
   broader change. They were deferred because ownership checks provide
   the actual access-control boundary.
+
+
+
+## Update (day 15)
+
+Holds are exposed through the HTTP API:
+- `POST /v1/holds` creates a hold (201). Both accounts must belong to the
+  caller, as with a transfer.
+- `POST /v1/holds/{id}/capture` and
+  `POST /v1/holds/{id}/void` return 200 and change the state of an existing
+  hold.
+- `GET /v1/holds/{id}` retrieves a hold. A hold belonging to another client
+  is reported as not found.
+
+Idempotency-Key replays return the original response status and include
+`Idempotent-Replayed: true`.
+
+Every `/v1` operation documents 401 and 422 using the common error format.
+Operations accepting an `Idempotency-Key` also document 409. The OpenAPI
+snapshot is stored in `docs/openapi.json` and checked by a freshness test.
+
+Rate limiting is deferred: an in-memory limiter works per process, so the
+effective limit would multiply with the number of workers.
