@@ -865,3 +865,85 @@ Compared with the original version, the final version showed:
   - `services/reversals.py`: 98%.
   - `services/transfers.py`: 99%.
 - Coverage gaps identify unexecuted lines, not necessarily defects.
+
+
+## 25. Statement query plans on a large ledger (index check)
+
+- Command: `uv run python bench/statement_bench.py`, commit `fde5a9c`, **4 successful runs**.
+- Data: 1,000,000 entries, 1 system account, 1 big account (100,000 entries) and 10,000 regular accounts with 40 entries each; created with triggers disabled.
+- The statement query is the one the service runs (`build_statement_query`), page of 50, `EXPLAIN (ANALYZE, BUFFERS)`, second run (warm), values inlined as literals. "Without the index" means `entries_account_id_id_idx` dropped in a transaction that was rolled back.
+- Regular account (about 40 entries), first page:
+  - With the index: **0.122, 0.114, 0.114, 0.119 ms**; plan: `Index Scan Backward using entries_account_id_id_idx`.
+  - Without the index: **51.963, 60.015, 48.894, 42.038 ms**; plan: `Parallel Seq Scan`.
+- Big account (100k entries), first page:
+  - With the index: **0.179, 0.198, 0.167, 0.155 ms**; plan: `entries_pkey`.
+  - Without the index: **0.189, 0.263, 0.748, 0.183 ms**; plan: `entries_pkey`.
+- Big account, keyset page in the middle (`id < 500000`):
+  - With the index: **0.191, 0.174, 0.251, 0.273 ms**; plan: `entries_pkey`.
+  - Without the index: **0.180, 0.224, 0.210, 0.249 ms**; plan: `entries_pkey`.
+- Notes: this corrects the limitation of section 4, where one account owned half of the table and the planner never used the index. Here most accounts own a tiny share, which is the case the index is for. The regular-account query uses the composite index when it is available; without it, PostgreSQL scans the table in parallel. For the big account, PostgreSQL chooses the primary-key index in both configurations. The plans use literals; the application sends bound parameters, so a generic plan is possible after several executions (not checked).
+
+## 26. Statement pagination through HTTP
+
+- Same benchmark (`bench/statement_bench.py`), the server runs with one worker on the same machine, one keep-alive connection, sequential requests. **Four successful runs.**
+- Whole statement of the big account, 200 entries per page: **500 pages, 100,000 entries**, IDs match the database exactly: **True**.
+- Page latency across all pages:
+  - p50: **14.46, 14.62, 13.96, 13.87 ms**
+  - p95: **18.74, 20.71, 18.22, 18.48 ms**
+  - p99: **27.73, 27.22, 39.75, 36.39 ms**
+- Median latency of 20 sampled pages, per run:
+  - First page: **15.59, 13.98, 14.97, 13.95 ms**
+  - Middle page: **15.19, 15.19, 13.84, 13.88 ms**
+  - Last page: **14.30, 14.26, 13.96, 14.64 ms**
+- First page (50 entries) of 2,000 random regular accounts:
+  - Throughput: **84, 84, 83, 83 tx/s**
+  - p50: **10.97, 11.16, 11.16, 11.20 ms**
+  - p95: **16.11, 15.15, 16.01, 15.72 ms**
+  - p99: **25.53, 21.32, 21.81, 29.00 ms**
+  - Unexpected statuses: **0** in all four runs.
+- Notes: the first, middle and last page latencies are close to each other, indicating that page depth does not materially increase latency in this benchmark. This is consistent with the purpose of keyset pagination: it avoids the depth-dependent offset scan. Client and server compete for the same CPU, and the split of the time was not profiled.
+
+## 27. Authorization mutation check, second round
+
+- Command: `uv run python bench/mutation_check.py api`, commit `fde5a9c`; tests exercised by the mutation run include `test_api.py`, `test_api_bola.py`, `test_statements.py` and `test_api_holds.py`. Baseline passed: all tests passed without mutations.
+- Day 14 mutants (5):
+  - Any client can read any account: **KILLED** by `test_foreign_objects_are_indistinguishable_from_missing_ones[read_account]`.
+  - Ownership check of transfer accounts always passes: **KILLED** by 8 tests, including the BOLA cases for statement access, transfers and holding foreign money.
+  - Any client can read any transfer: **KILLED** by `test_foreign_objects_are_indistinguishable_from_missing_ones[read_transfer]`.
+  - Any client can reverse any transfer: **KILLED** by `test_foreign_objects_are_indistinguishable_from_missing_ones[reverse_foreign_transfer]`.
+  - Request bodies accept unknown fields: **KILLED** by 4 tests covering account creation, transfers and hold creation.
+- New statement and hold mutants:
+  - Statement does not check account ownership: **KILLED** by `test_foreign_objects_are_indistinguishable_from_missing_ones[read_statement]`.
+  - Statement shows the entries of every other account: **KILLED** by 5 tests, including statement ordering, complete pagination, pagination stability, cross-account cursor isolation and capture.
+  - Cursor boundary repeats the last entry of the previous page: **KILLED** by 4 tests covering complete pagination, exact page-size multiples, pagination stability and kind filtering.
+  - Account list leaks accounts of other clients: **KILLED** by `test_the_account_list_is_scoped_and_paginated`.
+  - Any client can read any hold: **KILLED** by `test_foreign_objects_are_indistinguishable_from_missing_ones[read_foreign_hold]`.
+  - Hold creation skips the ownership check: **KILLED** by 2 BOLA cases: `hold_foreign_money` and `hold_into_foreign_account`.
+- Killed: **11 of 11**. Survived: **0**. The mutation script restored the original files.
+- Authorization attacks tested (BOLA): **13** — the 7 from day 14 plus statement access, two ways of holding someone else's money, capture, void and reading a foreign hold. The tests compare foreign and missing objects; the owner-control cases are also exercised for the 12 attacks that apply to owner access.
+
+## 28. Stability and coverage
+
+- Command: `uv run pytest tests/test_statements.py tests/test_api_holds.py tests/test_api_bola.py tests/test_pagination.py --count=20 -q`: **1840 passed, 0 failed**, in **420.51 seconds**.
+- The selected test suites include concurrent HTTP capture tests:
+  - 20 parallel captures with different idempotency keys.
+  - 20 parallel captures with the same idempotency key; the test checks that one request performs the capture and the other 19 are marked with `Idempotent-Replayed: true`.
+- Coverage: **91% total** (993 statements, 85 missed).
+- Not covered:
+  - `src/ledger/__init__.py`: 1 statement.
+  - `src/ledger/api/accounts.py`: 3 statements.
+  - `src/ledger/api/deps.py`: 3 statements.
+  - `src/ledger/api/holds.py`: 5 statements.
+  - `src/ledger/api/middleware.py`: 2 statements.
+  - `src/ledger/api/transfers.py`: 4 statements.
+  - `src/ledger/cli.py`: 31 statements.
+  - `src/ledger/db/session.py`: 2 statements.
+  - `src/ledger/services/accounts.py`: 11 statements.
+  - `src/ledger/services/clients.py`: 3 statements.
+  - `src/ledger/services/idempotency.py`: 1 statement.
+  - `src/ledger/services/queries.py`: 7 statements.
+  - `src/ledger/services/reconciliation.py`: 2 statements.
+  - `src/ledger/services/reversals.py`: 1 statement.
+  - `src/ledger/services/statements.py`: 8 statements.
+- Key new service coverage: `services/pagination.py` **100%**, `services/holds.py` **100%**, `services/statements.py` **84%**. The hold API router has **83%** coverage.
+- The committed `docs/openapi.json` is checked against the application schema by a test in `tests/test_openapi.py`.
