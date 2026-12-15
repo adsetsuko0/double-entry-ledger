@@ -19,6 +19,8 @@ ACCOUNTS = Path("src/ledger/services/accounts.py")
 QUERIES = Path("src/ledger/services/queries.py")
 REVERSALS = Path("src/ledger/services/reversals.py")
 SCHEMAS = Path("src/ledger/api/schemas.py")
+STATEMENTS = Path("src/ledger/services/statements.py")
+HOLDS_API = Path("src/ledger/api/holds.py")
 
 
 @dataclass(frozen=True)
@@ -54,7 +56,12 @@ SERVICE_MUTATIONS = [
     ),
 ]
 
-API_TESTS = ["tests/test_api.py", "tests/test_api_bola.py"]
+API_TESTS = [
+    "tests/test_api.py",
+    "tests/test_api_bola.py",
+    "tests/test_statements.py",
+    "tests/test_api_holds.py",
+]
 API_MUTATIONS = [
     Mutation(
         "any client can read any account",
@@ -85,6 +92,42 @@ API_MUTATIONS = [
         SCHEMAS,
         'ConfigDict(extra="forbid")',
         "ConfigDict()",
+    ),
+    Mutation(
+        "statement does not check account ownership",
+        STATEMENTS,
+        "await ensure_owned(session, client_id, [account_id])",
+        "pass",
+    ),
+    Mutation(
+        "statement shows the entries of every other account",
+        STATEMENTS,
+        "WHERE e.account_id = :account_id",
+        "WHERE e.account_id <> :account_id",
+    ),
+    Mutation(
+        "cursor boundary repeats the last entry of the previous page",
+        STATEMENTS,
+        "AND e.id < :cursor_id",
+        "AND e.id <= :cursor_id",
+    ),
+    Mutation(
+        "account list leaks accounts of other clients",
+        ACCOUNTS,
+        "client_id = :client_id AND id > :cursor_id",
+        "client_id >= :client_id AND id > :cursor_id",
+    ),
+    Mutation(
+        "any client can read any hold",
+        QUERIES,
+        "WHERE client_id = :client_id AND id = :id",
+        "WHERE client_id <= :client_id AND id = :id",
+    ),
+    Mutation(
+        "hold creation skips the ownership check",
+        HOLDS_API,
+        "await ensure_owned(session, client_id, accounts)",
+        "pass",
     ),
 ]
 
