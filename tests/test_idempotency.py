@@ -175,7 +175,7 @@ async def test_failure_after_claiming_the_key_releases_it(
     async def boom(*args: object, **kwargs: object) -> None:
         raise RuntimeError("simulated failure after the key was claimed")
 
-    monkeypatch.setattr(transfers_module, "_insert_entries", boom)
+    monkeypatch.setattr(transfers_module, "_write_transfer", boom)
     with pytest.raises(RuntimeError):
         await do_transfer(f, client, "k", source, target, 300)
     monkeypatch.undo()

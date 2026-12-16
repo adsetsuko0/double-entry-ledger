@@ -194,7 +194,7 @@ async def test_failure_mid_transfer_rolls_everything_back(
     async def boom(*args: object, **kwargs: object) -> None:
         raise RuntimeError("simulated failure after balances were updated")
 
-    monkeypatch.setattr(transfers_module, "_insert_entries", boom)
+    monkeypatch.setattr(transfers_module, "_write_transfer", boom)
 
     with pytest.raises(RuntimeError):
         await do_transfer(session_factory, client_id, a, b, 300)
