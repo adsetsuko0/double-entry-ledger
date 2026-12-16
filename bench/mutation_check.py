@@ -131,9 +131,40 @@ API_MUTATIONS = [
     ),
 ]
 
+OBSERVABILITY = Path("src/ledger/api/observability.py")
+METRICS = Path("src/ledger/metrics.py")
+API_ERRORS = Path("src/ledger/api/errors.py")
+
+OBS_TESTS = ["tests/test_observability.py"]
+OBS_MUTATIONS = [
+    Mutation(
+        "route label is the raw path",
+        OBSERVABILITY,
+        'return path if isinstance(path, str) else "unmatched"',
+        'return str(scope.get("path", "unmatched"))',
+    ),
+    Mutation(
+        "log context is not cleared between requests",
+        OBSERVABILITY,
+        "structlog.contextvars.clear_contextvars()",
+        "pass",
+    ),
+    Mutation(
+        "metrics endpoint ignores the token", OBSERVABILITY, "if token is not None:", "if False:"
+    ),
+    Mutation("rejections are not counted", API_ERRORS, "REJECTIONS.labels(code).inc()", "pass"),
+    Mutation(
+        "lock wait is not observed",
+        METRICS,
+        "LOCK_WAIT.labels(operation).observe(time.perf_counter() - started)",
+        "pass",
+    ),
+]
+
 SUITES = {
     "service": (SERVICE_TESTS, SERVICE_MUTATIONS),
     "api": (API_TESTS, API_MUTATIONS),
+    "obs": (OBS_TESTS, OBS_MUTATIONS),
 }
 
 
@@ -179,7 +210,7 @@ def run_tests(tests: list[str]) -> tuple[int, list[str]]:
 def main() -> None:
     suite = sys.argv[1] if len(sys.argv) > 1 else "service"
     if suite not in SUITES:
-        raise SystemExit("suite must be 'service' or 'api'")
+        raise SystemExit("suite must be 'service' or 'api' or 'obs'")
     tests, mutations = SUITES[suite]
 
     targets = sorted({m.path for m in mutations})
