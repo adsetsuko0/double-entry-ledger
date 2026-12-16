@@ -201,6 +201,57 @@ uv run python -m ledger.cli export-openapi --out docs/openapi.json
 - Demo funding is an administrative CLI operation, not a public API endpoint.
 - This is a portfolio project, not a production-ready banking system.
 
+## Observability
+
+### Structured logging
+
+The application writes one structured JSON log line per HTTP request to stdout.
+
+Configure logging with:
+
+- `LOG_LEVEL` — minimum log level.
+- `LOG_JSON=false` — use a human-readable console format instead of JSON.
+
+Example access log:
+
+```json
+{
+  "client_id": 1,
+  "operation": "transfer",
+  "transfer_id": 42,
+  "replayed": false,
+  "event": "http_request",
+  "method": "POST",
+  "route": "/v1/transfers",
+  "path": "/v1/transfers",
+  "status": 201,
+  "duration_ms": 12.41,
+  "level": "info",
+  "timestamp": "2026-12-20T10:00:00.123456Z",
+  "request_id": "demo-trace-1"
+}
+```
+
+### Prometheus metrics
+
+Metrics are exposed at `GET /metrics` in Prometheus text format.
+
+Set `METRICS_TOKEN` to require a bearer token. Do not expose this endpoint publicly without appropriate access controls.
+
+Available metrics:
+
+- `ledger_http_requests_total{method,route,status}` — HTTP request count.
+- `ledger_http_request_duration_seconds` — HTTP request duration histogram.
+- `ledger_http_requests_in_progress` — requests currently being processed.
+- `ledger_operations_total{operation,replayed}` — committed money operations, including idempotent replays.
+- `ledger_rejected_requests_total{code}` — rejected requests grouped by error code.
+- `ledger_lock_wait_seconds{operation}` — duration of the SQL statement that locks account rows, including the database round trip.
+- `ledger_db_pool_checked_out` — checked-out database connections.
+- `ledger_db_pool_idle` — idle database connections.
+- `ledger_db_pool_capacity` — configured connection pool capacity.
+
+Run the application with a single worker. The Prometheus registry is process-local and is not configured for multi-worker aggregation.
+
 ## Known limitations
 
 - Uses a single PostgreSQL instance; no sharding or replication.
@@ -214,6 +265,8 @@ uv run python -m ledger.cli export-openapi --out docs/openapi.json
 - The concurrency benchmark does not include idempotency or insufficient-funds checks. Accounts are funded so that the funds check does not affect the comparison.
 - Benchmark results come from one Windows machine running Docker on WSL2. They are useful for comparing strategies under the same conditions, not as production throughput guarantees.
 - The development database user is a superuser (Docker default), so the integrity triggers can be bypassed in development; production should use a restricted application role.
+- Metrics are per process (run one worker); there is no tracing yet and logs go to stdout
+only; the `/metrics` endpoint is unauthenticated unless `METRICS_TOKEN` is set.
 
 ## Documentation
 

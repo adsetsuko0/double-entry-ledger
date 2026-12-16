@@ -150,7 +150,10 @@ OBS_MUTATIONS = [
         "pass",
     ),
     Mutation(
-        "metrics endpoint ignores the token", OBSERVABILITY, "if token is not None:", "if False:"
+        "metrics endpoint ignores the token",
+        OBSERVABILITY,
+        "if token is not None:",
+        "if False:",
     ),
     Mutation("rejections are not counted", API_ERRORS, "REJECTIONS.labels(code).inc()", "pass"),
     Mutation(
