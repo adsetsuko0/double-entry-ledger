@@ -1,3 +1,5 @@
+from typing import Literal
+
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -7,6 +9,11 @@ class Settings(BaseSettings):
     database_url: str = "postgresql+asyncpg://ledger:ledger@localhost:5432/ledger"
     db_pool_size: int = 10
     db_max_overflow: int = 10
+
+    log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
+    log_json: bool = True
+    metrics_enabled: bool = True
+    metrics_token: str | None = None
 
 
 settings = Settings()

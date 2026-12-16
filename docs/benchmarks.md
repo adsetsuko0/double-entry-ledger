@@ -947,3 +947,252 @@ Compared with the original version, the final version showed:
   - `src/ledger/services/statements.py`: 8 statements.
 - Key new service coverage: `services/pagination.py` **100%**, `services/holds.py` **100%**, `services/statements.py` **84%**. The hold API router has **83%** coverage.
 - The committed `docs/openapi.json` is checked against the application schema by a test in `tests/test_openapi.py`.
+
+
+
+## 29. Observability overhead: HTTP benchmark
+
+### 29.1. Methodology
+
+The HTTP benchmark was executed with `bench/api_bench.py`, using 1,000 measured requests per phase and three runs per configuration.
+
+Four phases were measured:
+
+1. First execution of a transfer (`POST /v1/transfers`).
+2. Idempotent replay of a previously stored transfer.
+3. Account retrieval (`GET /v1/accounts/{id}`).
+4. Authentication failure (`GET` with an invalid API key).
+
+Each run completed with the expected HTTP statuses, zero unexpected responses, and successful reconciliation.
+
+Configurations:
+
+| Variant | Revision | Configuration |
+|---|---|---|
+| A — baseline | `7c56fb0` (Stage 5) | No observability instrumentation |
+| B — metrics | `41acc8f` (Stage 6) | Metrics enabled, `LOG_LEVEL=WARNING` |
+| C — metrics + logs | `41acc8f` (Stage 6) | Metrics enabled, JSON access logs, `LOG_LEVEL=INFO` |
+| A2 — baseline again | `7c56fb0` (Stage 5) | Same baseline measured after B and C |
+
+All runs used the same local benchmark script and database setup. The server listened on `127.0.0.1:8001`.
+
+### 29.2. Results
+
+Values below are medians across three runs.
+
+| Scenario | Variant | Throughput (tx/s) | p50 (ms) | p95 (ms) | p99 (ms) |
+|---|---|---:|---:|---:|---:|
+| First transfer | A | 42 | 21.66 | 33.55 | 53.91 |
+| First transfer | B | 46 | 20.63 | 29.52 | 41.74 |
+| First transfer | C | 45 | 20.59 | 31.02 | 41.61 |
+| First transfer | A2 | 45 | 20.67 | 29.54 | 46.76 |
+| Idempotent replay | A | 72 | 12.74 | 20.47 | 34.39 |
+| Idempotent replay | B | 79 | 11.50 | 18.54 | 26.42 |
+| Idempotent replay | C | 79 | 11.59 | 19.18 | 27.11 |
+| Idempotent replay | A2 | 80 | 11.47 | 17.62 | 25.36 |
+| Account retrieval | A | 103 | 8.88 | 14.16 | 22.48 |
+| Account retrieval | B | 112 | 8.06 | 13.80 | 17.56 |
+| Account retrieval | C | 113 | 8.00 | 13.07 | 19.06 |
+| Account retrieval | A2 | 116 | 7.84 | 12.07 | 17.21 |
+| Invalid API key | A | 109 | 8.26 | 13.60 | 21.63 |
+| Invalid API key | B | 122 | 7.41 | 12.19 | 18.39 |
+| Invalid API key | C | 121 | 7.48 | 11.66 | 17.54 |
+| Invalid API key | A2 | 119 | 7.71 | 13.72 | 18.11 |
+
+### 29.3. Baseline drift and comparison
+
+A and A2 use the same Stage 5 revision, but were measured at different points in the session.
+
+The baseline measurements were not identical:
+
+- First transfer throughput changed from 42 to 45 tx/s.
+- Replay throughput changed from 72 to 80 tx/s.
+- Account retrieval throughput changed from 103 to 116 tx/s.
+- Invalid-key throughput changed from 109 to 119 tx/s.
+
+This indicates measurable variation in the local test environment.
+
+For a more balanced comparison, B and C were compared against the arithmetic mean of A and A2.
+
+| Scenario | B throughput delta | B p95 delta | C throughput delta | C p95 delta |
+|---|---:|---:|---:|---:|
+| First transfer | +5.7% | -6.4% | +3.4% | -1.7% |
+| Idempotent replay | +3.9% | -2.7% | +3.9% | +0.7% |
+| Account retrieval | +2.3% | +5.2% | +3.2% | -0.3% |
+| Invalid API key | +7.0% | -10.8% | +6.1% | -14.6% |
+
+A negative p95 delta means lower latency.
+
+The results do not show a consistent latency regression attributable to metrics or JSON access logging. The differences are small enough to be affected by the observed baseline drift. This benchmark therefore does not establish that observability has zero overhead; it shows that no clear regression was measurable under this local workload.
+
+### 29.4. JSON access log volume
+
+For variant C, the log file contained:
+
+| Metric | Result |
+|---|---:|
+| Access log records | 13,200 |
+| JSON access log bytes | 3,965,689 |
+| Average bytes per request | 300.43 |
+
+The byte count includes UTF-8 encoded JSON records and their line endings. PowerShell wrapper output was excluded by filtering for `event = "http_request"`.
+
+The average record size is approximately 300 bytes per request.
+
+### 29.5. Limitations
+
+- These are local Windows measurements, not production capacity estimates.
+- The benchmark uses sequential phases and does not model a representative production traffic distribution.
+- A and A2 demonstrate that machine and environment drift can affect the results.
+- The measurements do not isolate CPU, database, network, or event-loop costs.
+- The log volume measurement describes the tested request mix, not every possible log event.
+
+---
+
+## 30. Row-lock timing under contention
+
+### 30.1. Methodology
+
+The benchmark `bench/lock_wait_demo.py` was executed three times with:
+
+```powershell
+uv run python bench/lock_wait_demo.py 20 100 http://127.0.0.1:8001
+```
+
+Each scenario used 20 concurrent clients performing 100 requests each.
+
+Two workloads were compared:
+
+- **Disjoint accounts:** clients operate on separate account rows.
+- **Hot account:** clients contend for a shared account row.
+
+The Stage 6 server ran with `LOG_LEVEL=INFO`, with JSON output redirected to a file.
+
+Values below are medians across three runs.
+
+### 30.2. Results
+
+| Metric | Disjoint accounts | Hot account |
+|---|---:|---:|
+| Throughput | 84 req/s | 80 req/s |
+| Client latency p50 | 88.9 ms | 182.2 ms |
+| Client latency p95 | 884.9 ms | 608.8 ms |
+| Server request duration mean | 32.1 ms | 232.7 ms |
+| Server request duration p95 | 49.6 ms | 783.2 ms |
+| Lock statement duration mean | 1.7 ms | 212.6 ms |
+| Lock statement duration p95 | 3.6 ms | 747.4 ms |
+| Lock duration / mean request duration | 5% | 92% |
+
+### 30.3. Interpretation
+
+Contention on a shared account row substantially increases server-side request duration.
+
+In the hot-account workload:
+
+- Mean server request duration increases from 32.1 ms to 232.7 ms.
+- Mean lock statement duration increases from 1.7 ms to 212.6 ms.
+- The lock statement accounts for approximately 92% of mean server request duration, compared with 5% for disjoint accounts.
+
+This demonstrates that row-level contention is observable and can dominate request processing time.
+
+The lock timer measures the duration of the `SELECT ... FOR UPDATE` statement, including the database round trip. It does not isolate the time spent waiting for the lock itself.
+
+Client-side tail latency is affected by scheduling and concurrent load, so server-side duration and lock timing are more useful for interpreting this experiment.
+
+---
+
+## 31. Observability tests, mutation testing and coverage
+
+### 31.1. Repeated observability tests
+
+Command:
+
+```powershell
+uv run pytest tests/test_observability.py --count=10 -q
+```
+
+Result:
+
+```text
+190 passed in 41.55s
+```
+
+The observability test suite passed ten repetitions without failures.
+
+### 31.2. Observability mutation testing
+
+Command:
+
+```powershell
+uv run python bench/mutation_check.py obs
+```
+
+Result:
+
+```text
+baseline: all tests pass
+
+=== summary (obs): 5 of 5 killed ===
+```
+
+All five observability mutations were detected:
+
+| Mutation | Killing test coverage |
+|---|---|
+| Route label uses raw path | Access log fields, rejection context, context isolation, route metrics, unknown-path cardinality |
+| Request context is not cleared | Rejection context and context isolation |
+| Metrics endpoint ignores its token | Metrics token protection |
+| Rejections are not counted | Rejection counter |
+| Lock timing is not observed | Row-lock timing test |
+
+No observability mutation survived.
+
+The API mutation suite also previously killed all 11 API/BOLA mutations.
+
+### 31.3. Full test suite and coverage
+
+Command:
+
+```powershell
+uv run pytest --cov=ledger --cov-report=term-missing -q
+```
+
+Result:
+
+```text
+355 passed in 127.65s
+
+TOTAL    1147    90    92%
+```
+
+Coverage summary:
+
+| Component | Coverage |
+|---|---:|
+| `api/errors.py` | 100% |
+| `api/schemas.py` | 100% |
+| `api/observability.py` | 97% |
+| `logging_config.py` | 100% |
+| `metrics.py` | 97% |
+| `main.py` | 100% |
+| `services/holds.py` | 100% |
+| `services/transfers.py` | 99% |
+| `services/reversals.py` | 98% |
+
+Overall coverage is 92%, with 1,147 statements and 90 uncovered statements.
+
+### 31.4. Conclusion
+
+The observability implementation is covered by repeated tests and mutation testing.
+
+The tests verify:
+
+- structured access log fields and request context isolation;
+- bounded route labels;
+- error and rejection metrics;
+- optional authentication for `/metrics`;
+- row-lock duration instrumentation;
+- HTTP metrics and in-progress request tracking;
+- connection pool metrics.
+
+All 355 tests pass, all five observability mutations are killed, and total project coverage is 92%.

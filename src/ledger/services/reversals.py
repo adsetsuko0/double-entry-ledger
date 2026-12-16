@@ -23,6 +23,7 @@ from ledger.domain.errors import (
     TransferNotFound,
     TransferNotReversible,
 )
+from ledger.metrics import lock_timer
 from ledger.services.audit import record_audit
 from ledger.services.transfers import TransferResult, claim_idempotency_key, store_response
 
@@ -127,7 +128,8 @@ async def _execute_reversal(
     account_ids = sorted(delta)
 
     # Lock every affected account in ascending id order, like a normal transfer.
-    locked = (await session.execute(LOCK_ACCOUNTS_SQL, {"ids": account_ids})).all()
+    with lock_timer("reversal"):
+        locked = (await session.execute(LOCK_ACCOUNTS_SQL, {"ids": account_ids})).all()
 
     accounts = {int(row.id): row for row in locked}
 

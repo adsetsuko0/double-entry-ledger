@@ -31,6 +31,7 @@ from ledger.domain.errors import (
     InvalidAmount,
     SameAccountTransfer,
 )
+from ledger.metrics import lock_timer
 from ledger.services.audit import record_audit
 from ledger.services.idempotency import claim_key, store_payload
 
@@ -143,11 +144,12 @@ async def _create_hold(
     if replay is not None:
         return HoldResult(replay["hold_id"], replay["transfer_id"], "active", replayed=True)
 
-    rows = (
-        await session.execute(
-            LOCK_ACCOUNTS_SQL, {"ids": sorted([source_account_id, destination_account_id])}
-        )
-    ).all()
+    with lock_timer("hold"):
+        rows = (
+            await session.execute(
+                LOCK_ACCOUNTS_SQL, {"ids": sorted([source_account_id, destination_account_id])}
+            )
+        ).all()
     accounts = {int(row.id): row for row in rows}
     for account_id in (source_account_id, destination_account_id):
         if account_id not in accounts:
@@ -242,7 +244,8 @@ async def _capture_hold(
     amount = int(hold.amount)
     source_id = int(hold.source_account_id)
     destination_id = int(hold.destination_account_id)
-    await session.execute(LOCK_ACCOUNTS_SQL, {"ids": sorted([source_id, destination_id])})
+    with lock_timer("capture"):
+        await session.execute(LOCK_ACCOUNTS_SQL, {"ids": sorted([source_id, destination_id])})
 
     transfer_id = await _insert_transfer(session, client_id, idempotency_key, "capture")
     # The reserved money leaves both the balance and the held amount, so the
