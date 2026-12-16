@@ -1,0 +1,11 @@
+global:
+  scrape_interval: 5s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: ledger
+    metrics_path: /metrics
+    static_configs:
+      # The application runs on the host (uvicorn); the container reaches it through the
+      # host gateway. The server must listen on 0.0.0.0, not only on 127.0.0.1.
+      - targets: ["host.docker.internal:8000"]
