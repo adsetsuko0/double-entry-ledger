@@ -27,6 +27,13 @@ from ledger.domain.errors import (
 from ledger.metrics import lock_timer
 from ledger.services.audit import record_audit
 
+UPDATE_BALANCES_SQL = text(
+    "UPDATE accounts SET balance = balance + "
+    "CASE WHEN id = CAST(:from_id AS BIGINT) THEN -CAST(:amount AS BIGINT) "
+    "ELSE CAST(:amount AS BIGINT) END "
+    "WHERE id IN (:from_id, :to_id) RETURNING id, balance"
+)
+
 
 @dataclass(frozen=True)
 class TransferResult:
@@ -203,16 +210,19 @@ async def _execute_transfer(
         ).scalar_one()
     )
 
-    # Balances are changed in SQL, never computed in Python.
-    update_sql = text(
-        "UPDATE accounts SET balance = balance + :delta WHERE id = :id RETURNING balance"
-    )
-    from_balance = int(
-        (await session.execute(update_sql, {"delta": -amount, "id": from_account_id})).scalar_one()
-    )
-    to_balance = int(
-        (await session.execute(update_sql, {"delta": amount, "id": to_account_id})).scalar_one()
-    )
+    # Balances are changed in SQL, never computed in Python. One statement updates both rows
+    # (they are already locked, in ascending id order).
+    balances = {
+        int(row.id): int(row.balance)
+        for row in (
+            await session.execute(
+                UPDATE_BALANCES_SQL,
+                {"from_id": from_account_id, "to_id": to_account_id, "amount": amount},
+            )
+        ).all()
+    }
+    from_balance = balances[from_account_id]
+    to_balance = balances[to_account_id]
 
     await _insert_entries(
         session,

@@ -23,7 +23,7 @@ from tests.service_helpers import (
 )
 
 # Counts derived from reading the code at the start of day 18; the first run confirms them.
-EXPECTED = {"transfer": 8, "replay": 2, "api_transfer": 10, "api_replay": 4}
+EXPECTED = {"transfer": 7, "replay": 2, "api_transfer": 9, "api_replay": 4}
 
 
 @contextmanager
