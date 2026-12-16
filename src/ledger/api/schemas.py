@@ -132,6 +132,10 @@ Responses = dict[int | str, dict[str, Any]]
 COMMON_ERRORS: Responses = {
     401: {"model": ErrorResponse, "description": "Missing or invalid API key"},
     422: {"model": ErrorResponse, "description": "Invalid request or a business rule violated"},
+    429: {
+        "model": ErrorResponse,
+        "description": "Rate limit exceeded; wait for the number of seconds in Retry-After",
+    },
 }
 NOT_FOUND: Responses = {
     404: {

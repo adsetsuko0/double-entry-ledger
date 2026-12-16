@@ -13,6 +13,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from testcontainers.community.postgres import PostgresContainer
 
+from ledger.api import deps
 from ledger.db.session import get_session
 from ledger.main import app
 
@@ -137,3 +138,9 @@ async def api_concurrent(
 ) -> AsyncIterator[httpx.AsyncClient]:
     async with api_client(concurrent_factory) as client:
         yield client
+
+
+@pytest.fixture(autouse=True)
+def no_rate_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The limiter is off in tests unless a test installs its own."""
+    monkeypatch.setattr(deps, "limiter", None)

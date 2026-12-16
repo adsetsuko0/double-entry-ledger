@@ -194,7 +194,6 @@ uv run python -m ledger.cli export-openapi --out docs/openapi.json
 
 - API keys are created per client and shown only once. The database stores their SHA-256 hashes, not the plaintext keys.
 - The current implementation supports one API key per client. Key rotation and revocation are not implemented.
-- There is no application-level rate limiting.
 - Account ownership cannot be transferred through the API.
 - Account creation does not support idempotency.
 - IDs are sequential and should not be treated as secrets or authorization tokens.
@@ -283,15 +282,22 @@ Methodology and results:
 - [Load testing methodology (ADR 0016)](docs/adr/0016-load-testing-method.md)
 - [Benchmark results](docs/benchmarks.md)
 
+## Rate limiting
+
+A token bucket per API client, in the memory of the process; off by default. Enable it with
+`RATE_LIMIT_ENABLED=true`, `RATE_LIMIT_PER_SECOND` (refill rate) and `RATE_LIMIT_BURST`
+(bucket size). A client over the limit gets `429` with a `Retry-After` header and the usual
+error body (`rate_limited`). Every authenticated `/v1` request costs one token, including
+invalid requests and replays. Requests without a valid key are not limited.
+
 ## Known limitations
 
 - Uses a single PostgreSQL instance; no sharding or replication.
-- No application-level rate limiting, API key rotation or revocation; one key per client.
+- Rate limiting is per process (several workers multiply the limit) and off by default; requests with a missing or invalid key are not limited.
 - IDs are sequential and guessable (ownership checks enforce access control).
 - Account creation is not idempotent.
-- Accounts, transfers, reversals, holds and statements are exposed through HTTP. No rate
-  limiting (an in-memory limiter would work per process), key rotation or revocation; one
-  key per client.
+- Accounts, transfers, reversals, holds and statements are exposed through HTTP. Key
+rotation and revocation are not implemented; one key per client.
 - Idempotency keys are not cleaned up automatically. Replays return the original result, including the balances recorded by the first execution.
 - The concurrency benchmark does not include idempotency or insufficient-funds checks. Accounts are funded so that the funds check does not affect the comparison.
 - Benchmark results come from one Windows machine running Docker on WSL2. They are useful for comparing strategies under the same conditions, not as production throughput guarantees.
@@ -299,8 +305,8 @@ Methodology and results:
 - Metrics are per process (run one worker); there is no tracing yet and logs go to stdout
 only; the `/metrics` endpoint is unauthenticated unless `METRICS_TOKEN` is set.
 - Load-test numbers come from one machine where the load generator, the single-worker
-  server, PostgreSQL and the monitoring stack share the CPU; the monitoring ports are bound
-  to localhost and Grafana allows anonymous read-only access, so do not expose the stack.
+server, PostgreSQL and the monitoring stack share the CPU; the monitoring ports are bound
+to localhost and Grafana allows anonymous read-only access, so do not expose the stack.
 
 ## Documentation
 

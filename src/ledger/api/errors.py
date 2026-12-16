@@ -9,6 +9,7 @@ the log line of the request.
 
 from __future__ import annotations
 
+import math
 from typing import cast
 
 import structlog
@@ -60,6 +61,14 @@ class Unauthorized(Exception):  # noqa: N818
     """Missing or invalid API key (the same answer in both cases)."""
 
 
+class RateLimited(Exception):  # noqa: N818
+    """The client exceeded its request rate."""
+
+    def __init__(self, retry_after: float) -> None:
+        super().__init__("rate limit exceeded")
+        self.retry_after = retry_after
+
+
 def reject(code: str) -> None:
     """Count a handled error and let the log line of this request carry its code."""
     REJECTIONS.labels(code).inc()
@@ -82,6 +91,22 @@ async def unauthorized_handler(request: Request, exc: Exception) -> JSONResponse
         status_code=401,
         content={"error": {"code": "unauthorized", "message": "missing or invalid API key"}},
         headers={"WWW-Authenticate": "Bearer"},
+    )
+
+
+async def rate_limited_handler(request: Request, exc: Exception) -> JSONResponse:
+    error = cast(RateLimited, exc)
+    reject("rate_limited")
+    seconds = max(1, math.ceil(error.retry_after))
+    return JSONResponse(
+        status_code=429,
+        content={
+            "error": {
+                "code": "rate_limited",
+                "message": f"too many requests; retry after {seconds} s",
+            }
+        },
+        headers={"Retry-After": str(seconds)},
     )
 
 
@@ -138,3 +163,4 @@ def register_error_handlers(app: FastAPI) -> None:
     app.add_exception_handler(RequestValidationError, validation_error_handler)
     app.add_exception_handler(StarletteHTTPException, http_error_handler)
     app.add_exception_handler(Exception, unexpected_error_handler)
+    app.add_exception_handler(RateLimited, rate_limited_handler)

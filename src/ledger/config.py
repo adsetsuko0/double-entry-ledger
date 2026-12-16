@@ -15,5 +15,9 @@ class Settings(BaseSettings):
     metrics_enabled: bool = True
     metrics_token: str | None = None
 
+    rate_limit_enabled: bool = False
+    rate_limit_per_second: float = 50.0
+    rate_limit_burst: int = 100
+
 
 settings = Settings()
