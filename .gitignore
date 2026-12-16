@@ -17,3 +17,5 @@ bench/results/*.log
 
 bench/k6/data.json
 bench/k6/out/
+
+bench/results/profile.prof

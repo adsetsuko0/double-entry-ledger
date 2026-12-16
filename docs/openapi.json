@@ -603,6 +603,16 @@
               }
             },
             "description": "Invalid request or a business rule violated"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Rate limit exceeded; wait for the number of seconds in Retry-After"
           }
         },
         "security": [
@@ -657,6 +667,16 @@
               }
             },
             "description": "Invalid request or a business rule violated"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Rate limit exceeded; wait for the number of seconds in Retry-After"
           }
         },
         "security": [
@@ -728,6 +748,16 @@
               }
             },
             "description": "Invalid request or a business rule violated"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Rate limit exceeded; wait for the number of seconds in Retry-After"
           }
         },
         "security": [
@@ -893,6 +923,16 @@
               }
             },
             "description": "Invalid request or a business rule violated"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Rate limit exceeded; wait for the number of seconds in Retry-After"
           }
         },
         "security": [
@@ -985,6 +1025,16 @@
               }
             },
             "description": "Invalid request or a business rule violated"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Rate limit exceeded; wait for the number of seconds in Retry-After"
           }
         },
         "security": [
@@ -1056,6 +1106,16 @@
               }
             },
             "description": "Invalid request or a business rule violated"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Rate limit exceeded; wait for the number of seconds in Retry-After"
           }
         },
         "security": [
@@ -1151,6 +1211,16 @@
               }
             },
             "description": "Invalid request or a business rule violated"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Rate limit exceeded; wait for the number of seconds in Retry-After"
           }
         },
         "security": [
@@ -1246,6 +1316,16 @@
               }
             },
             "description": "Invalid request or a business rule violated"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Rate limit exceeded; wait for the number of seconds in Retry-After"
           }
         },
         "security": [
@@ -1338,6 +1418,16 @@
               }
             },
             "description": "Invalid request or a business rule violated"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Rate limit exceeded; wait for the number of seconds in Retry-After"
           }
         },
         "security": [
@@ -1409,6 +1499,16 @@
               }
             },
             "description": "Invalid request or a business rule violated"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Rate limit exceeded; wait for the number of seconds in Retry-After"
           }
         },
         "security": [
@@ -1504,6 +1604,16 @@
               }
             },
             "description": "Invalid request or a business rule violated"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Rate limit exceeded; wait for the number of seconds in Retry-After"
           }
         },
         "security": [

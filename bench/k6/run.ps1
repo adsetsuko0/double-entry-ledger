@@ -3,7 +3,7 @@
 #   powershell -NoProfile -ExecutionPolicy Bypass -File bench/k6/run.ps1 -Scenario uniform -Rate 100
 param(
     [Parameter(Mandatory = $true)]
-    [ValidateSet("uniform", "hot", "spike")]
+    [ValidateSet("uniform", "hot", "spike", "limited")]
     [string]$Scenario,
     [int]$Rate = 100,
     [int]$DurationSeconds = 60,

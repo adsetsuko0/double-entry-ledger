@@ -1218,6 +1218,20 @@ Three consecutive runs were performed against the Ledger API on port 8001.
 All completed HTTP requests succeeded. However, latency varied considerably between runs. The third run approached the configured latency targets (`p95 < 500 ms`, `p99 < 1000 ms`), but did not meet the p95 target.
 
 **Conclusion:** 100 RPS is close to the observed saturation boundary. The results do not establish 100 RPS as a stable production capacity because the repeated runs showed significant latency variation and dropped iterations.
+### 32.1 Uniform Load — Capacity Check (20–100 RPS)
+
+To narrow down the capacity boundary, additional uniform open-model tests were performed at 20, 40, 60 and 80 RPS. Each run lasted 40 seconds.
+
+| Target RPS | Actual RPS | p95 latency | p99 latency | Dropped iterations | Failed requests |
+|---:|---:|---:|---:|---:|---:|
+| 20 | 19.90 | 39.91 ms | 102.61 ms | 0 | 0 |
+| 40 | 39.70 | 41.12 ms | 97.53 ms | 0 | 0 |
+| 60 | 59.58 | 39.88 ms | 59.52 ms | 0 | 0 |
+| 80 | 79.33 | 214.47 ms | 393.49 ms | 0 | 0 |
+
+All four runs completed without HTTP failures or dropped iterations. The 80 RPS run remained within the target p95 latency of less than 500 ms.
+
+**Conclusion:** 80 RPS is the highest tested uniform load that met both the p95 latency target and the no-dropped-iterations criterion. The exact capacity boundary between 80 and 100 RPS remains unmeasured.
 
 ## 33. Uniform Load — Saturation Ladder
 
@@ -1235,7 +1249,7 @@ At 150 RPS and above, actual throughput stopped increasing and remained below th
 
 During the three 100 RPS baseline runs, the database connection pool reached its configured capacity of 20 connections. This is evidence of pool saturation during those runs, although it does not by itself establish the sole cause of request latency.
 
-**Observed saturation boundary:** approximately 100 RPS under this test configuration. This is an experimental observation, not a guaranteed capacity limit.
+The highest tested uniform load meeting the latency and no-loss criteria was 80 RPS. At 100 RPS, latency targets were exceeded and dropped iterations occurred. The exact saturation boundary between 80 and 100 RPS remains unmeasured.
 
 CPU and memory utilization were not captured during these runs and are therefore not reported.
 

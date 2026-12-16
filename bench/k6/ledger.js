@@ -1,12 +1,15 @@
 // Load scenarios for the Ledger API (open model: requests arrive at a fixed rate,
 // whether or not earlier ones have finished, so latency includes queueing).
 //
-// Environment: SCENARIO (uniform | hot | spike), RATE (requests per second),
+// Environment: SCENARIO (uniform | hot | spike | limited), RATE (requests per second),
 // DURATION (e.g. 60s), LOW_RATE and HIGH_RATE (spike), MAX_VUS, RUN_ID, BASE_URL.
 // The data file comes from `uv run python bench/k6_prepare.py`.
+// "limited" sends the uniform traffic at RATE to a server that has the rate limiter
+// enabled; 429 is an expected answer there.
 import http from "k6/http";
 import execution from "k6/execution";
 import { check } from "k6";
+import { Counter } from "k6/metrics";
 
 const data = JSON.parse(open("./data.json"));
 
@@ -19,9 +22,16 @@ const LOW_RATE = Number(__ENV.LOW_RATE || 30);
 const HIGH_RATE = Number(__ENV.HIGH_RATE || 250);
 const MAX_VUS = Number(__ENV.MAX_VUS || 200);
 
-if (!["uniform", "hot", "spike"].includes(SCENARIO)) {
+if (!["uniform", "hot", "spike", "limited"].includes(SCENARIO)) {
   throw new Error(`unknown SCENARIO: ${SCENARIO}`);
 }
+
+if (SCENARIO === "limited") {
+  http.setResponseCallback(http.expectedStatuses(201, 429));
+}
+
+const acceptedCount = new Counter("accepted_transfers");
+const limitedCount = new Counter("rate_limited_responses");
 
 function scenarioConfig() {
   if (SCENARIO === "spike") {
@@ -63,8 +73,8 @@ export const options = {
   summaryTrendStats: ["avg", "min", "med", "p(90)", "p(95)", "p(99)", "max"],
 };
 
-function transfer(source, destination, key) {
-  const response = http.post(
+function send(source, destination, key) {
+  return http.post(
     `${BASE_URL}/v1/transfers`,
     JSON.stringify({ from_account_id: source, to_account_id: destination, amount: 1 }),
     {
@@ -76,6 +86,10 @@ function transfer(source, destination, key) {
       tags: { name: "POST /v1/transfers" },
     },
   );
+}
+
+function transfer(source, destination, key) {
+  const response = send(source, destination, key);
   check(response, {
     "status is 201": (r) => r.status === 201,
     "not a replay": (r) => !("Idempotent-Replayed" in r.headers),
@@ -93,4 +107,18 @@ export function uniform() {
 export function hot() {
   const i = execution.scenario.iterationInTest;
   transfer(data.hot.source, data.hot.targets[i % data.hot.targets.length], `${RUN_ID}-h-${i}`);
+}
+
+// Uniform traffic against a server with the rate limiter on.
+export function limited() {
+  const i = execution.scenario.iterationInTest;
+  const pair = data.pairs[i % data.pairs.length];
+  const response = send(pair[0], pair[1], `${RUN_ID}-l-${i}`);
+  if (response.status === 201) acceptedCount.add(1);
+  if (response.status === 429) limitedCount.add(1);
+  check(response, {
+    "201 or 429": (r) => r.status === 201 || r.status === 429,
+    "429 has Retry-After": (r) => r.status !== 429 || "Retry-After" in r.headers,
+    "not a replay": (r) => !("Idempotent-Replayed" in r.headers),
+  });
 }
