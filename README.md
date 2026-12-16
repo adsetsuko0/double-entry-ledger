@@ -252,6 +252,37 @@ Available metrics:
 
 Run the application with a single worker. The Prometheus registry is process-local and is not configured for multi-worker aggregation.
 
+
+## Monitoring and load tests
+
+Prometheus and Grafana run in Docker Compose under the `monitoring` profile. Their ports are bound to localhost. The application runs on the host and must listen on all interfaces so that containers can reach it.
+
+```bash
+docker compose --profile monitoring up -d
+uv run uvicorn ledger.main:app --host 0.0.0.0 --port 8001 --no-access-log
+```
+
+- Prometheus: http://localhost:9090 — the `ledger` scrape target must be UP.
+- Grafana: http://localhost:3000 — open the **Ledger overview** dashboard, provisioned from `monitoring/grafana/dashboards/ledger.json`.
+- Grafana admin password: `GRAFANA_ADMIN_PASSWORD` (defaults to `admin`).
+
+Load tests use k6 in Docker with open arrival-rate scenarios: `uniform`, `hot`, and `spike`.
+
+**Warning:** data preparation resets the local database configured by `DATABASE_URL`. Run it only against a disposable local database.
+
+```bash
+uv run python bench/k6_prepare.py
+powershell -NoProfile -ExecutionPolicy Bypass -File bench/k6/run.ps1 -Scenario uniform -Rate 100
+uv run python -m ledger.cli reconcile
+```
+
+The reconciliation command verifies that ledger invariants still hold after the load test.
+
+Methodology and results:
+
+- [Load testing methodology (ADR 0016)](docs/adr/0016-load-testing-method.md)
+- [Benchmark results](docs/benchmarks.md)
+
 ## Known limitations
 
 - Uses a single PostgreSQL instance; no sharding or replication.
@@ -267,6 +298,9 @@ Run the application with a single worker. The Prometheus registry is process-loc
 - The development database user is a superuser (Docker default), so the integrity triggers can be bypassed in development; production should use a restricted application role.
 - Metrics are per process (run one worker); there is no tracing yet and logs go to stdout
 only; the `/metrics` endpoint is unauthenticated unless `METRICS_TOKEN` is set.
+- Load-test numbers come from one machine where the load generator, the single-worker
+  server, PostgreSQL and the monitoring stack share the CPU; the monitoring ports are bound
+  to localhost and Grafana allows anonymous read-only access, so do not expose the stack.
 
 ## Documentation
 

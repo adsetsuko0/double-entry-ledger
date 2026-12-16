@@ -1196,3 +1196,138 @@ The tests verify:
 - connection pool metrics.
 
 All 355 tests pass, all five observability mutations are killed, and total project coverage is 92%.
+
+
+
+## 32. Uniform Load — 100 RPS Baseline
+
+**Workload:** k6 constant-arrival-rate scenario, 100 requests per second, 60 seconds per run.
+
+Three consecutive runs were performed against the Ledger API on port 8001.
+
+| Metric | Run 1 | Run 2 | Run 3 |
+|---|---:|---:|---:|
+| Actual RPS | 91.31 | 96.99 | 99.25 |
+| Requests | 5,643 | 5,925 | 5,982 |
+| p50 latency | 582.90 ms | 336.83 ms | 189.79 ms |
+| p95 latency | 3,404.32 ms | 1,256.92 ms | 614.38 ms |
+| p99 latency | 5,192.33 ms | 2,028.64 ms | 929.68 ms |
+| Failed requests | 0 | 0 | 0 |
+| Dropped iterations | 358 | 75 | 19 |
+
+All completed HTTP requests succeeded. However, latency varied considerably between runs. The third run approached the configured latency targets (`p95 < 500 ms`, `p99 < 1000 ms`), but did not meet the p95 target.
+
+**Conclusion:** 100 RPS is close to the observed saturation boundary. The results do not establish 100 RPS as a stable production capacity because the repeated runs showed significant latency variation and dropped iterations.
+
+## 33. Uniform Load — Saturation Ladder
+
+The constant-arrival-rate workload was increased to identify the point where the service could no longer keep up with scheduled arrivals.
+
+| Target RPS | Actual RPS | p50 | p95 | p99 | Failed | Dropped |
+|---:|---:|---:|---:|---:|---:|---:|
+| 100 (Run 3) | 99.25 | 189.79 ms | 614.38 ms | 929.68 ms | 0 | 19 |
+| 150 | 98.43 | 1,887.64 ms | 3,703.25 ms | 5,152.16 ms | 0 | 1,910 |
+| 200 | 86.50 | 2,104.40 ms | 4,656.01 ms | 6,419.30 ms | 0 | 4,336 |
+| 300 | 89.73 | 2,016.24 ms | 3,949.51 ms | 5,152.24 ms | 0 | 8,271 |
+| 400 | 86.67 | 2,215.68 ms | 3,065.41 ms | 4,634.50 ms | 0 | 12,399 |
+
+At 150 RPS and above, actual throughput stopped increasing and remained below the scheduled arrival rate. Latency increased substantially, and dropped iterations grew with the target rate.
+
+During the three 100 RPS baseline runs, the database connection pool reached its configured capacity of 20 connections. This is evidence of pool saturation during those runs, although it does not by itself establish the sole cause of request latency.
+
+**Observed saturation boundary:** approximately 100 RPS under this test configuration. This is an experimental observation, not a guaranteed capacity limit.
+
+CPU and memory utilization were not captured during these runs and are therefore not reported.
+
+## 34. Hot Account — Contention Under Open Load
+
+The hot-account scenario directs concurrent transfers through a shared source account, increasing contention on the same account row.
+
+| Target RPS | Actual RPS | p50 | p95 | p99 | Failed | Dropped |
+|---:|---:|---:|---:|---:|---:|---:|
+| 100 | 54.29 | 3,344.46 ms | 3,738.11 ms | 8,388.07 ms | 0 | 1,615 |
+| 200 | 54.18 | 3,286.34 ms | 4,278.68 ms | 10,660.48 ms | 0 | 5,620 |
+| 300 | 50.43 | 3,467.10 ms | 4,364.39 ms | 9,969.12 ms | 0 | 9,756 |
+
+Throughput remained around 50–54 RPS despite increasing the target arrival rate. Tail latency remained high, and dropped iterations increased substantially.
+
+This behavior is consistent with contention around a shared account, where concurrent operations must serialize access to the same account state.
+
+The hot-account results are materially worse than the uniform workload results. They demonstrate that workload distribution has a significant impact on observed throughput.
+
+For comparison, the closed-loop strategy benchmark is documented separately in Section 15.
+
+## 35. Traffic Spike — Recovery and Overload Behavior
+
+The spike scenario used the following arrival-rate stages:
+
+1. 30 RPS for 20 seconds.
+2. Ramp up to 250 RPS over 5 seconds.
+3. Hold 250 RPS for 30 seconds.
+4. Ramp down to 30 RPS over 5 seconds.
+5. Hold 30 RPS for 30 seconds.
+
+| Metric | Result |
+|---|---:|
+| Completed HTTP requests | 5,124 |
+| Actual average RPS | 44.20 |
+| p50 latency | 1,980.40 ms |
+| p95 latency | 2,522.96 ms |
+| p99 latency | 4,016.15 ms |
+| Failed requests | 30 (0.585%) |
+| Dropped iterations | 5,275 |
+
+k6 also reported insufficient VUs during the high-arrival-rate stage. The configured maximum of 200 VUs was reached, preventing additional iterations from starting.
+
+The failed requests were associated with connection timeouts reported by k6. The server-side Prometheus report recorded successful HTTP responses for the requests it observed; client-side connection failures and server-side request metrics therefore represent different observations.
+
+A recovery latency measurement after the spike was not preserved as a numerical result. No recovery time is claimed.
+
+**Conclusion:** the service did not sustain the configured 250 RPS spike. The scenario exposed both latency degradation and load-generator iteration drops.
+
+## 36. Data Integrity and Monitoring Verification
+
+After the load tests, the reconciliation command was executed:
+
+```powershell
+uv run python -m ledger.cli reconcile
+```
+
+The reconciliation completed successfully:
+
+- Accounts checked: 1,202
+- Transfers checked: 45,645
+- Entries checked: 91,290
+- Execution time: 0.54 seconds
+- Snapshot consistency: all checks performed on one database snapshot
+
+All reconciliation invariants passed:
+
+- Account balances match ledger entries.
+- Account balances equal the running sum of entries.
+- Every transfer sums to zero.
+- Regular accounts are non-negative.
+- Reversals mirror their original transfers.
+- Transfers have corresponding entries.
+- Audit records match transfers.
+- Held balances match active holds.
+- Available balances are non-negative.
+- Captured holds match their entries.
+- Hold and void operations do not create ledger entries.
+- Total ledger balance is zero.
+
+The monitoring stack was also verified:
+
+- Prometheus successfully scraped the Ledger metrics endpoint.
+- Grafana loaded the provisioned Ledger dashboard.
+- The dashboard exposed request rates, latency, errors, lock timing, connection pool utilization, and in-progress requests.
+
+The complete test suite passed:
+
+```text
+358 passed in 142.02s
+```
+
+**Final result:** all reconciliation invariants remained valid after the load tests, and the complete automated test suite passed. The performance experiments identified an observed saturation boundary near 100 RPS for uniform traffic and lower throughput for the hot-account workload.
+
+**Measurement limitations:** CPU and memory utilization were not captured. Numerical post-spike recovery time was not preserved. Performance figures should be interpreted as results from this specific local test environment, not as production capacity guarantees.

@@ -9,7 +9,7 @@ param(
     [int]$DurationSeconds = 60,
     [int]$LowRate = 30,
     [int]$HighRate = 250,
-    [string]$BaseUrl = "http://host.docker.internal:8000",
+    [string]$BaseUrl = "http://host.docker.internal:8001",
     [string]$Image = "grafana/k6:0.54.0"
 )
 
