@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Response
 
 from ledger.api.deps import CurrentClient, IdempotencyKey, Session, TransferPath
+from ledger.api.observability import record_operation
 from ledger.api.schemas import (
     COMMON_ERRORS,
     CONFLICT,
@@ -18,7 +19,8 @@ from ledger.services.transfers import TransferResult, transfer
 router = APIRouter(prefix="/v1/transfers", tags=["transfers"], responses=COMMON_ERRORS)
 
 
-def to_response(result: TransferResult, response: Response) -> TransferResponse:
+def to_response(result: TransferResult, response: Response, operation: str) -> TransferResponse:
+    record_operation(operation, transfer_id=result.transfer_id, replayed=result.replayed)
     if result.replayed:
         response.headers["Idempotent-Replayed"] = "true"
     return TransferResponse(
@@ -52,7 +54,7 @@ async def create_transfer(
         to_account_id=body.to_account_id,
         amount=body.amount,
     )
-    return to_response(result, response)
+    return to_response(result, response, "transfer")
 
 
 @router.get(
@@ -99,4 +101,4 @@ async def reverse(
     result = await reverse_transfer(
         session, client_id=client_id, idempotency_key=idempotency_key, transfer_id=transfer_id
     )
-    return to_response(result, response)
+    return to_response(result, response, "reversal")

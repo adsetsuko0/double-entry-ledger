@@ -24,6 +24,7 @@ from ledger.domain.errors import (
     InvalidAmount,
     SameAccountTransfer,
 )
+from ledger.metrics import lock_timer
 from ledger.services.audit import record_audit
 
 
@@ -162,12 +163,16 @@ async def _execute_transfer(
         return replay
 
     # Lock both rows in ascending id order, whatever the transfer direction.
-    rows = (
-        await session.execute(
-            text(ACCOUNT_LOCK_QUERY),
-            {"a": from_account_id, "b": to_account_id},
-        )
-    ).all()
+    with lock_timer("transfer"):
+        rows = (
+            await session.execute(
+                text(
+                    "SELECT id, currency, balance, held, allow_negative FROM accounts "
+                    "WHERE id IN (:a, :b) ORDER BY id FOR UPDATE"
+                ),
+                {"a": from_account_id, "b": to_account_id},
+            )
+        ).all()
     accounts = {int(row.id): row for row in rows}
 
     for account_id in (from_account_id, to_account_id):

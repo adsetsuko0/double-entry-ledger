@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Response
 
 from ledger.api.deps import CurrentClient, HoldPath, IdempotencyKey, Session
+from ledger.api.observability import record_operation
 from ledger.api.schemas import (
     COMMON_ERRORS,
     CONFLICT,
@@ -18,7 +19,13 @@ router = APIRouter(prefix="/v1/holds", tags=["holds"], responses=COMMON_ERRORS)
 NOT_FOUND_OR_CONFLICT = {**NOT_FOUND, **CONFLICT}
 
 
-def to_response(result: HoldResult, response: Response) -> HoldResponse:
+def to_response(result: HoldResult, response: Response, operation: str) -> HoldResponse:
+    record_operation(
+        operation,
+        transfer_id=result.transfer_id,
+        replayed=result.replayed,
+        hold_id=result.hold_id,
+    )
     if result.replayed:
         response.headers["Idempotent-Replayed"] = "true"
     return HoldResponse(
@@ -53,7 +60,7 @@ async def hold(
         destination_account_id=body.destination_account_id,
         amount=body.amount,
     )
-    return to_response(result, response)
+    return to_response(result, response, "hold")
 
 
 @router.post(
@@ -72,7 +79,7 @@ async def capture(
     result = await capture_hold(
         session, client_id=client_id, idempotency_key=idempotency_key, hold_id=hold_id
     )
-    return to_response(result, response)
+    return to_response(result, response, "capture")
 
 
 @router.post(
@@ -91,7 +98,7 @@ async def void(
     result = await void_hold(
         session, client_id=client_id, idempotency_key=idempotency_key, hold_id=hold_id
     )
-    return to_response(result, response)
+    return to_response(result, response, "void")
 
 
 @router.get(

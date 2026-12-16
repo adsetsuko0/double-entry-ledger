@@ -1,5 +1,6 @@
 from typing import Annotated
 
+import structlog
 from fastapi import Depends, Header, Path, Query
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import text
@@ -57,7 +58,9 @@ async def current_client_id(
     ).first()
     if row is None:
         raise Unauthorized
-    return int(row.id)
+    client_id = int(row.id)
+    structlog.contextvars.bind_contextvars(client_id=client_id)
+    return client_id
 
 
 CurrentClient = Annotated[int, Depends(current_client_id)]

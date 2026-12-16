@@ -276,6 +276,7 @@ async def test_the_idempotency_key_is_required_and_validated(
     )
 
     assert response.status_code == 422
+    print(response.json())
     assert any("idempotency-key" in field["field"] for field in response.json()["error"]["fields"])
     assert await balance_of(f, a) == 1000
 
