@@ -201,6 +201,7 @@ uv run python -m ledger.cli export-openapi --out docs/openapi.json
 - This is a portfolio project, not a production-ready banking system.
 
 ## Observability
+The number of SQL statements per request is pinned by `tests/test_query_count.py`.
 
 ### Structured logging
 

@@ -62,7 +62,11 @@ def print_report(profiler: cProfile.Profile, wall: float, top: int) -> None:
 
 async def run(delay: float, duration: float, port: int, top: int) -> None:
     config = uvicorn.Config(
-        "ledger.main:app", host="127.0.0.1", port=port, log_level="warning", access_log=False
+        "ledger.main:app",
+        host="0.0.0.0",  # noqa: S104
+        port=port,
+        log_level="warning",
+        access_log=False,  # noqa: S104
     )
     server = uvicorn.Server(config)
     profiler = cProfile.Profile()
