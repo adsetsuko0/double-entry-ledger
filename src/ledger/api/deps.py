@@ -6,9 +6,11 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ledger.api.errors import Unauthorized
+from ledger.api.errors import RateLimited, Unauthorized
 from ledger.api.schemas import MAX_ROW_ID
+from ledger.config import settings
 from ledger.db.session import get_session
+from ledger.ratelimit import TokenBucketLimiter, build_limiter
 from ledger.security import hash_api_key
 
 bearer_scheme = HTTPBearer(
@@ -43,6 +45,12 @@ IdempotencyKey = Annotated[
 ]
 
 
+# Replaced by tests; None means "no rate limiting".
+limiter: TokenBucketLimiter | None = build_limiter(
+    settings.rate_limit_enabled, settings.rate_limit_per_second, settings.rate_limit_burst
+)
+
+
 async def current_client_id(
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)],
     session: Session,
@@ -60,6 +68,10 @@ async def current_client_id(
         raise Unauthorized
     client_id = int(row.id)
     structlog.contextvars.bind_contextvars(client_id=client_id)
+    if limiter is not None:
+        decision = limiter.check(client_id)
+        if not decision.allowed:
+            raise RateLimited(decision.retry_after)
     return client_id
 
 

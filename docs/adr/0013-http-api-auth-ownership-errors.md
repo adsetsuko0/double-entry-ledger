@@ -133,3 +133,7 @@ snapshot is stored in `docs/openapi.json` and checked by a freshness test.
 
 Rate limiting is deferred: an in-memory limiter works per process, so the
 effective limit would multiply with the number of workers.
+
+
+## Update (day 18)
+Rate limiting is implemented, see ADR 0017.

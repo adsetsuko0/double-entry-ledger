@@ -1218,6 +1218,20 @@ Three consecutive runs were performed against the Ledger API on port 8001.
 All completed HTTP requests succeeded. However, latency varied considerably between runs. The third run approached the configured latency targets (`p95 < 500 ms`, `p99 < 1000 ms`), but did not meet the p95 target.
 
 **Conclusion:** 100 RPS is close to the observed saturation boundary. The results do not establish 100 RPS as a stable production capacity because the repeated runs showed significant latency variation and dropped iterations.
+### 32.1 Uniform Load — Capacity Check (20–100 RPS)
+
+To narrow down the capacity boundary, additional uniform open-model tests were performed at 20, 40, 60 and 80 RPS. Each run lasted 40 seconds.
+
+| Target RPS | Actual RPS | p95 latency | p99 latency | Dropped iterations | Failed requests |
+|---:|---:|---:|---:|---:|---:|
+| 20 | 19.90 | 39.91 ms | 102.61 ms | 0 | 0 |
+| 40 | 39.70 | 41.12 ms | 97.53 ms | 0 | 0 |
+| 60 | 59.58 | 39.88 ms | 59.52 ms | 0 | 0 |
+| 80 | 79.33 | 214.47 ms | 393.49 ms | 0 | 0 |
+
+All four runs completed without HTTP failures or dropped iterations. The 80 RPS run remained within the target p95 latency of less than 500 ms.
+
+**Conclusion:** 80 RPS is the highest tested uniform load that met both the p95 latency target and the no-dropped-iterations criterion. The exact capacity boundary between 80 and 100 RPS remains unmeasured.
 
 ## 33. Uniform Load — Saturation Ladder
 
@@ -1235,7 +1249,7 @@ At 150 RPS and above, actual throughput stopped increasing and remained below th
 
 During the three 100 RPS baseline runs, the database connection pool reached its configured capacity of 20 connections. This is evidence of pool saturation during those runs, although it does not by itself establish the sole cause of request latency.
 
-**Observed saturation boundary:** approximately 100 RPS under this test configuration. This is an experimental observation, not a guaranteed capacity limit.
+The highest tested uniform load meeting the latency and no-loss criteria was 80 RPS. At 100 RPS, latency targets were exceeded and dropped iterations occurred. The exact saturation boundary between 80 and 100 RPS remains unmeasured.
 
 CPU and memory utilization were not captured during these runs and are therefore not reported.
 
@@ -1331,3 +1345,296 @@ The complete test suite passed:
 **Final result:** all reconciliation invariants remained valid after the load tests, and the complete automated test suite passed. The performance experiments identified an observed saturation boundary near 100 RPS for uniform traffic and lower throughput for the hot-account workload.
 
 **Measurement limitations:** CPU and memory utilization were not captured. Numerical post-spike recovery time was not preserved. Performance figures should be interpreted as results from this specific local test environment, not as production capacity guarantees.
+
+
+## 37. Rate limiter under load
+
+The token-bucket rate limiter was tested with the following configuration:
+
+- Rate: 50 requests/second
+- Burst: 100 requests
+- Offered load: 200 iterations/second
+- Duration: 40 seconds
+- Scenario: `limited`
+
+Results:
+
+| Metric | Result |
+|---|---:|
+| Completed iterations | 7,718 |
+| Actual request rate | 193.99 RPS |
+| Accepted transfers | 2,071 |
+| Rate-limited responses | 5,647 |
+| HTTP failures | 0 |
+| Dropped iterations | 283 |
+| Client p95 latency | 1.51 s |
+| Client p99 latency | 2.43 s |
+
+All checks passed:
+- Responses were either HTTP 201 or HTTP 429.
+- Rate-limited responses included `Retry-After`.
+- Successful transfer responses were not idempotency replays.
+
+Server-side metrics recorded 2,152 HTTP 201 responses and 5,518 HTTP 429 responses. Small differences from k6 counters are possible because the measurements use different collection windows.
+
+Reconciliation after the test passed all 12 checks:
+- 2,572 transfers
+- 5,144 entries
+- `RECONCILIATION OK`
+
+The test confirms that the limiter rejects excess traffic without producing HTTP errors or breaking ledger invariants. The configured refill rate is 50 tokens/second, but the initial burst allows additional requests; this is not a strict fixed 50-request-per-second ceiling.
+
+## 38. cProfile under load
+
+The API was profiled with `bench/profile_server.py` during two workloads. Each profiling window lasted 30 seconds.
+
+### Uniform workload
+
+k6 configuration:
+- Scenario: `uniform`
+- Offered rate: 50 RPS
+- Duration: 25 seconds
+
+Client results:
+- Completed requests: 1,248
+- Actual rate: 49.96 RPS
+- HTTP failures: 0
+- Dropped iterations: 3
+- p95 latency: 767.23 ms
+- p99 latency: 1.12 s
+
+Profile distribution:
+
+| Component | Share |
+|---|---:|
+| Event-loop idle wait | 42.8% |
+| Built-in functions | 13.5% |
+| Python standard library | 9.5% |
+| SQLAlchemy | 9.4% |
+| FastAPI | 3.8% |
+| asyncpg | 2.4% |
+| Ledger application code | 1.5% |
+| Starlette | 1.0% |
+| Uvicorn | 0.6% |
+
+### Hot-account workload
+
+k6 configuration:
+- Scenario: `hot`
+- Offered rate: 50 RPS
+- Duration: 25 seconds
+
+Client results:
+- Completed requests: 1,251
+- Actual rate: 50.03 RPS
+- HTTP failures: 0
+- Dropped iterations: 0
+- p50 latency: 25.92 ms
+- p95 latency: 229.49 ms
+- p99 latency: 1.82 s
+
+Profile distribution:
+
+| Component | Share |
+|---|---:|
+| Event-loop idle wait | 44.7% |
+| Built-in functions | 12.9% |
+| Python standard library | 9.6% |
+| SQLAlchemy | 8.7% |
+| FastAPI | 3.5% |
+| asyncpg | 2.2% |
+| Ledger application code | 1.4% |
+| Starlette | 1.0% |
+| Uvicorn | 0.5% |
+
+The hot profile's top functions included `WSASend` (2.7%), `greenlet.switch` (1.6%), `_run_once` (1.5%), and SQLAlchemy/asyncpg execution functions.
+
+Neither profile showed one dominant CPU-heavy function inside Ledger application code. Database access and network I/O were visible contributors. These profiles do not establish a definitive system bottleneck.
+
+The profiling runs are diagnostic observations, not direct before/after performance comparisons. Profiling overhead and workload variability should be considered.
+
+## 39. SQL statement reduction
+
+Two SQL optimizations were introduced and measured with deterministic query-count tests.
+
+- **V0:** baseline implementation.
+- **A:** update both account balances in one SQL statement.
+- **B:** additionally insert the transfer and its two entries in one SQL statement using a CTE.
+
+Statement counts per operation:
+
+| Operation | V0 | A | B |
+|---|---:|---:|---:|
+| Service transfer | 8 | 7 | 6 |
+| Service idempotency replay | 2 | 2 | 2 |
+| API transfer | 10 | 9 | 8 |
+| API idempotency replay | 4 | 4 | 4 |
+
+For a successful transfer, the changes reduce the number of SQL statements from 8 to 6 at the service layer and from 10 to 8 at the API layer.
+
+The optimizations remove two database round trips from the successful transfer path. Idempotency replay query counts remain unchanged.
+
+## 40. Performance comparison of SQL optimizations
+
+The benchmark sequence was V0 → A → B → V0 repeat, using the same prepared database and workload configuration.
+
+Client-side k6 results:
+
+| Scenario | Version | Actual RPS | p95 | p99 | Dropped iterations |
+|---|---|---:|---:|---:|---:|
+| Uniform 80 | V0 first | 80.20 | 57.09 ms | 401.14 ms | 0 |
+| Uniform 80 | A | 79.50 | 871.06 ms | 1.42 s | 26 |
+| Uniform 80 | B | 80.10 | 375.90 ms | 709.38 ms | 7 |
+| Uniform 80 | V0 repeat | 80.23 | 491.99 ms | 645.07 ms | 1 |
+| Uniform 150 | V0 first | 97.05 | 3.90 s | 5.57 s | 2,007 |
+| Uniform 150 | A | 99.44 | 3.64 s | 4.77 s | 1,920 |
+| Uniform 150 | B | 105.36 | 3.60 s | 4.87 s | 1,692 |
+| Uniform 150 | V0 repeat | 115.31 | 3.13 s | 4.12 s | 1,279 |
+| Hot 200 | V0 first | 62.60 | 3.95 s | 8.31 s | 5,334 |
+| Hot 200 | A | 64.64 | 3.18 s | 6.77 s | 5,267 |
+| Hot 200 | B | 80.67 | 2.76 s | 8.95 s | 4,630 |
+| Hot 200 | V0 repeat | 59.12 | 3.85 s | 8.46 s | 5,438 |
+
+All benchmark runs had zero HTTP failures and 100% response checks.
+
+### Interpretation
+
+The results show substantial run-to-run variability. The repeated V0 run was significantly slower than the first V0 run at uniform 80 RPS, while at uniform 150 RPS it was faster than all optimized versions.
+
+At uniform 150 RPS, B achieved higher throughput and fewer dropped iterations than the first V0 run, but the repeated V0 result prevents attributing this improvement conclusively to the SQL changes.
+
+At hot 200 RPS, B achieved higher throughput and lower p95 latency than both V0 runs and A. However, p99 latency remained high, and lock waits were still significant.
+
+The deterministic query-count tests provide clear evidence that the optimizations reduce SQL statement counts. The load tests suggest possible performance benefits, especially under hot-account contention, but do not establish a stable percentage improvement.
+
+## 41. Hot-account contention
+
+The hot-account scenario directs concurrent transfers through a shared source account, increasing contention on the same account row.
+
+The 200 RPS open workload produced the following client-side results:
+
+| Version | Actual RPS | p50 | p95 | p99 | Dropped iterations |
+|---|---:|---:|---:|---:|---:|
+| V0 first | 62.60 | 2.71 s | 3.95 s | 8.31 s | 5,334 |
+| A | 64.64 | 2.81 s | 3.18 s | 6.77 s | 5,267 |
+| B | 80.67 | 2.17 s | 2.76 s | 8.95 s | 4,630 |
+| V0 repeat | 59.12 | 2.92 s | 3.85 s | 8.46 s | 5,438 |
+
+All requests that received an HTTP response passed the status and non-replay checks. HTTP failures were zero.
+
+The database connection pool reached its configured maximum of 20 connections during these saturated runs. The number of in-progress requests also reached approximately 200.
+
+Lock-wait measurements were substantial under hot-account contention. For example:
+- V0 first: mean 168.7 ms, p95 242.1 ms.
+- A: mean 160.7 ms, p95 288.0 ms.
+- B: mean 204.7 ms, p95 340.1 ms.
+- V0 repeat: mean 181.5 ms, p95 301.9 ms.
+
+These measurements include the SQL execution duration around `SELECT ... FOR UPDATE`, including database round-trip time; they are not a pure measurement of time spent waiting for a row lock.
+
+B improved throughput and p95 latency in this particular comparison, but its p99 and lock-wait results were not consistently better. The repeated V0 run also demonstrates environmental variability.
+
+The results confirm that a shared hot account is a substantially more demanding workload than uniform transfers. They do not prove that row locking is the only source of saturation; connection-pool and request-queue contention may also contribute.
+
+## 42. Additional experiments and limitations
+
+### cProfile
+
+The API was profiled under both uniform and hot-account workloads. The profiles showed time spent in event-loop waiting, Python runtime functions, SQLAlchemy, asyncpg, and network I/O.
+
+No single CPU-heavy function in Ledger application code dominated the profiles.
+
+### Database pool size
+
+A separate controlled comparison of different database pool sizes was not performed. The benchmark results therefore do not establish an optimal pool size.
+
+### Multiple workers
+
+A controlled multi-worker comparison was not performed. The recorded load tests should be treated as single-worker observations.
+
+### CPU utilization
+
+A reliable CPU measurement synchronized with the load-test window was not captured. The available Docker CPU snapshot was taken after a test and included unrelated active containers, so it cannot be used to attribute CPU consumption to Ledger.
+
+### General limitations
+
+- The open-load tests reached the configured maximum of 200 VUs in saturated scenarios.
+- Prometheus histogram and `increase()` values may differ from k6 client counters because of scrape-window boundaries and histogram bucket estimation.
+- The repeated V0 runs showed substantial environmental variation.
+- No exact saturation boundary between 80 and 100 RPS was measured in a dedicated fine-grained test.
+- The benchmark results describe the tested local environment and should not be treated as production capacity guarantees.
+
+
+## 43. Final validation: repeatability and test coverage
+
+After implementing rate limiting and SQL query optimizations, the focused tests and the complete test suite were run to verify correctness and test stability.
+
+### 43.1. Repeatability of rate limiter and SQL query count tests
+
+Command:
+
+```powershell
+uv run pytest tests/test_ratelimit.py tests/test_query_count.py --count=10 -q
+```
+
+Result:
+
+```text
+220 passed in 33.90s
+```
+
+The rate limiter and SQL query count tests passed across 10 repeated runs.
+
+This confirms that the focused tests produce consistent results across repeated executions.
+
+### 43.2. Full test suite and coverage
+
+Command:
+
+```powershell
+uv run pytest --cov=ledger --cov-report=term-missing -q
+```
+
+Result:
+
+```text
+380 passed in 129.71s
+```
+
+Coverage summary:
+
+| Metric | Result |
+|---|---:|
+| Total statements | 1198 |
+| Missed statements | 95 |
+| Total coverage | 92% |
+
+Selected module coverage:
+
+| Module | Coverage |
+|---|---:|
+| `ratelimit.py` | 100% |
+| `api/errors.py` | 100% |
+| `api/schemas.py` | 100% |
+| `services/holds.py` | 100% |
+| `api/observability.py` | 97% |
+| `services/transfers.py` | 97% |
+| `services/reversals.py` | 98% |
+| `api/deps.py` | 74% |
+| `cli.py` | 59% |
+
+The coverage report identifies the remaining untested statements by file and line number. The overall coverage is 92%; individual modules have different coverage levels.
+
+### 43.3. Conclusion
+
+Final validation completed successfully:
+
+- All 220 repeated focused test executions passed.
+- All 380 tests in the full suite passed.
+- Overall code coverage reached 92%.
+- The rate limiter implementation has 100% coverage.
+- The optimized transfer service has 97% coverage.
+
+No test failures were reported in either run.
+
+These results provide final test evidence for the rate limiter, SQL query optimizations, and the complete Ledger test suite.

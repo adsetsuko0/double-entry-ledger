@@ -134,6 +134,34 @@ API_MUTATIONS = [
 OBSERVABILITY = Path("src/ledger/api/observability.py")
 METRICS = Path("src/ledger/metrics.py")
 API_ERRORS = Path("src/ledger/api/errors.py")
+RATELIMIT = Path("src/ledger/ratelimit.py")
+DEPS = Path("src/ledger/api/deps.py")
+
+
+LIMIT_TESTS = ["tests/test_ratelimit.py"]
+LIMIT_MUTATIONS = [
+    Mutation("the limiter never denies", RATELIMIT, "if tokens >= 1.0:", "if True:"),
+    Mutation(
+        "the bucket is never capped",
+        RATELIMIT,
+        "min(float(self.burst), tokens + (now - last) * self.rate)",
+        "tokens + (now - last) * self.rate",
+    ),
+    Mutation(
+        "refill is twice as fast",
+        RATELIMIT,
+        "(now - last) * self.rate)",
+        "(now - last) * self.rate * 2)",
+    ),
+    Mutation(
+        "Retry-After is always zero",
+        API_ERRORS,
+        "max(1, math.ceil(error.retry_after))",
+        "0",
+    ),
+    Mutation("the dependency ignores the limiter", DEPS, "if limiter is not None:", "if False:"),
+]
+
 
 OBS_TESTS = ["tests/test_observability.py"]
 OBS_MUTATIONS = [
@@ -168,6 +196,7 @@ SUITES = {
     "service": (SERVICE_TESTS, SERVICE_MUTATIONS),
     "api": (API_TESTS, API_MUTATIONS),
     "obs": (OBS_TESTS, OBS_MUTATIONS),
+    "limits": (LIMIT_TESTS, LIMIT_MUTATIONS),
 }
 
 
@@ -213,7 +242,7 @@ def run_tests(tests: list[str]) -> tuple[int, list[str]]:
 def main() -> None:
     suite = sys.argv[1] if len(sys.argv) > 1 else "service"
     if suite not in SUITES:
-        raise SystemExit("suite must be 'service' or 'api' or 'obs'")
+        raise SystemExit("suite must be 'service', 'api', 'obs' or 'limits'")
     tests, mutations = SUITES[suite]
 
     targets = sorted({m.path for m in mutations})

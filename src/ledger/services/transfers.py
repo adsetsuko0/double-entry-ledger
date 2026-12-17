@@ -27,6 +27,13 @@ from ledger.domain.errors import (
 from ledger.metrics import lock_timer
 from ledger.services.audit import record_audit
 
+UPDATE_BALANCES_SQL = text(
+    "UPDATE accounts SET balance = balance + "
+    "CASE WHEN id = CAST(:from_id AS BIGINT) THEN -CAST(:amount AS BIGINT) "
+    "ELSE CAST(:amount AS BIGINT) END "
+    "WHERE id IN (:from_id, :to_id) RETURNING id, balance"
+)
+
 
 @dataclass(frozen=True)
 class TransferResult:
@@ -191,32 +198,24 @@ async def _execute_transfer(
             f"({source.balance} minus {source.held} held), needs {amount}"
         )
 
-    transfer_id = int(
-        (
+    # Balances are changed in SQL, never computed in Python. One statement updates both rows
+    # (they are already locked, in ascending id order).
+    balances = {
+        int(row.id): int(row.balance)
+        for row in (
             await session.execute(
-                text(
-                    "INSERT INTO transfers (client_id, idempotency_key, kind) "
-                    "VALUES (:client_id, :key, 'transfer') RETURNING id"
-                ),
-                {"client_id": client_id, "key": idempotency_key},
+                UPDATE_BALANCES_SQL,
+                {"from_id": from_account_id, "to_id": to_account_id, "amount": amount},
             )
-        ).scalar_one()
-    )
+        ).all()
+    }
+    from_balance = balances[from_account_id]
+    to_balance = balances[to_account_id]
 
-    # Balances are changed in SQL, never computed in Python.
-    update_sql = text(
-        "UPDATE accounts SET balance = balance + :delta WHERE id = :id RETURNING balance"
-    )
-    from_balance = int(
-        (await session.execute(update_sql, {"delta": -amount, "id": from_account_id})).scalar_one()
-    )
-    to_balance = int(
-        (await session.execute(update_sql, {"delta": amount, "id": to_account_id})).scalar_one()
-    )
-
-    await _insert_entries(
+    transfer_id = await _write_transfer(
         session,
-        transfer_id=transfer_id,
+        client_id=client_id,
+        idempotency_key=idempotency_key,
         from_account_id=from_account_id,
         to_account_id=to_account_id,
         currency=str(source.currency),
@@ -242,30 +241,48 @@ async def _execute_transfer(
     return result
 
 
-async def _insert_entries(
+async def _write_transfer(
     session: AsyncSession,
     *,
-    transfer_id: int,
+    client_id: int,
+    idempotency_key: str,
     from_account_id: int,
     to_account_id: int,
     currency: str,
     amount: int,
     from_balance: int,
     to_balance: int,
-) -> None:
-    await session.execute(
-        text(
-            "INSERT INTO entries (transfer_id, account_id, amount, currency, balance_after) "
-            "VALUES (:t, :from_id, :neg, :cur, :from_bal), (:t, :to_id, :pos, :cur, :to_bal)"
-        ),
-        {
-            "t": transfer_id,
-            "from_id": from_account_id,
-            "neg": -amount,
-            "cur": currency,
-            "from_bal": from_balance,
-            "to_id": to_account_id,
-            "pos": amount,
-            "to_bal": to_balance,
-        },
-    )
+) -> int:
+    """Insert the transfer row and both entries in one statement; return the transfer id."""
+    row = (
+        await session.execute(
+            text(
+                "WITH new_transfer AS ("
+                "INSERT INTO transfers (client_id, idempotency_key, kind) "
+                "VALUES (:client_id, :key, 'transfer') RETURNING id) "
+                "INSERT INTO entries (transfer_id, account_id, amount, currency, balance_after) "
+                "SELECT new_transfer.id, v.account_id, v.amount, CAST(:cur AS CHAR(3)), "
+                "v.balance_after FROM new_transfer CROSS JOIN ("
+                "VALUES (CAST(:from_id AS BIGINT), "
+                "CAST(:neg AS BIGINT), CAST(:from_bal AS BIGINT)), "
+                "(CAST(:to_id AS BIGINT), CAST(:pos AS BIGINT), CAST(:to_bal AS BIGINT))"
+                ") AS v(account_id, amount, balance_after) "
+                "RETURNING transfer_id"
+            ),
+            {
+                "client_id": client_id,
+                "key": idempotency_key,
+                "cur": currency,
+                "from_id": from_account_id,
+                "neg": -amount,
+                "from_bal": from_balance,
+                "to_id": to_account_id,
+                "pos": amount,
+                "to_bal": to_balance,
+            },
+        )
+    ).first()
+    if row is None:
+        raise RuntimeError("Transfer and entries were not inserted")
+
+    return int(row.transfer_id)
