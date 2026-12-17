@@ -56,10 +56,16 @@ def test_idle_time_never_stores_more_than_the_burst() -> None:
     clock = Clock()
     limiter = TokenBucketLimiter(rate=5.0, burst=3, clock=clock)
 
-    clock.now += 1_000_000
-    decisions = [limiter.check(1).allowed for _ in range(5)]
+    # Создаём bucket: после запроса остаётся 2 токена.
+    assert limiter.check(1).allowed
 
-    assert decisions == [True, True, True, False, False]
+    # Имитируем длительный простой.
+    clock.now += 1_000_000
+
+    # После пополнения должно быть максимум 3 токена.
+    decisions = [limiter.check(1).allowed for _ in range(4)]
+
+    assert decisions == [True, True, True, False]
 
 
 def test_every_key_has_its_own_bucket() -> None:
