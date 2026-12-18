@@ -1,3 +1,4 @@
+
 name: CI
 
 on:
@@ -34,3 +35,48 @@ jobs:
         env:
           PARALLEL_TIMEOUT: "60"
         run: uv run pytest tests/test_concurrency.py tests/test_idempotency.py -m concurrency --count=5 -q
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --locked
+
+      - name: Build Docker images
+        run: docker compose build
+
+      - name: Start Ledger
+        run: docker compose up -d
+
+      - name: Wait for Ledger health
+        run: |
+          for i in {1..30}; do
+            if curl --fail --silent http://localhost:8001/health; then
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "Ledger did not become healthy"
+          docker compose ps
+          exit 1
+
+      - name: Container smoke test
+        run: uv run python bench/container_smoke.py
+
+      - name: Docker image sizes
+        if: always()
+        run: docker images
+
+      - name: Container logs on failure
+        if: failure()
+        run: docker compose logs --no-color
+
+      - name: Stop containers and remove volumes
+        if: always()
+        run: docker compose down -v

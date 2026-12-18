@@ -1638,3 +1638,96 @@ Final validation completed successfully:
 No test failures were reported in either run.
 
 These results provide final test evidence for the rate limiter, SQL query optimizations, and the complete Ledger test suite.
+
+## 44. Docker image size and build performance
+
+### 44.1. Runtime image size
+
+Docker images were built from the same multi-stage Dockerfile using the `runtime` target.
+
+| Image | Disk usage | Content size |
+|---|---:|---:|
+| `double-entry-ledger-app` | 278 MB | 65.4 MB |
+| `double-entry-ledger-migrate` | 278 MB | 65.4 MB |
+
+Both images use the same runtime target and therefore have identical reported sizes.
+
+### 44.2. Image layer inspection
+
+The runtime image history showed:
+
+- Python virtual environment: 72.6 MB.
+- Application source and migrations: approximately 118 KB.
+- Runtime base image: Python 3.12 slim on Debian Bookworm.
+- Build tooling is excluded from the runtime stage.
+
+The application runs as a dedicated non-root user (`UID/GID 10001`).
+
+### 44.3. Build performance
+
+| Scenario | Duration |
+|---|---:|
+| Initial full image build | approximately 12 min 17 s |
+| Rebuild without changes (cached) | 4.91 s |
+
+The cached rebuild confirms that Docker layer caching is effective for an unchanged build context.
+
+These are local measurements, not build-time guarantees.
+
+## 45. Container startup performance
+
+Startup measurements were collected locally using Docker Compose.
+
+| Scenario | Duration |
+|---|---:|
+| Start existing containers | 5.63 s |
+| Recreate application and migration containers using existing images | 6.12 s |
+
+The recreation test removed and recreated only the application and migration containers. The PostgreSQL container and its named volume were preserved.
+
+Observed startup sequence during recreation:
+
+- PostgreSQL became healthy.
+- Alembic migrations completed successfully.
+- The API container started.
+
+This is not a fully cold-start measurement: images and PostgreSQL data were already present.
+
+## 46. Container smoke test and integrity validation
+
+The container smoke test was executed against the locally running Compose stack.
+
+### 46.1. API and functional checks
+
+All 15 smoke-test checks passed:
+
+- Operator CLI creates an API client.
+- Health endpoint responds successfully.
+- OpenAPI endpoint responds successfully.
+- Two accounts can be created.
+- A transfer can be created.
+- An idempotent retry returns the stored transfer.
+- Reusing an idempotency key with a different payload is rejected.
+- An invalid API key is rejected.
+- Account statement endpoint returns entries.
+- A transfer can be reversed.
+- A hold can be created and captured.
+- A separate hold can be created and voided.
+
+### 46.2. Post-startup validation
+
+After recreating the application and migration containers:
+
+- Health endpoint returned `{"status": "ok"}`.
+- Reconciliation completed successfully.
+- 13 accounts, 1,110 transfers, and 2,214 entries were checked.
+- All 12 reconciliation checks passed.
+- Total account balance remained zero.
+
+### 46.3. Conclusion
+
+The containerized Ledger application passed the local smoke test and post-startup reconciliation.
+
+The results validate the Docker runtime configuration, automatic migrations, API functionality, and preservation of ledger invariants after application container recreation.
+
+The measurements describe one local environment and should not be treated as production performance benchmarks.
