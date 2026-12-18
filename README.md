@@ -31,24 +31,48 @@ A double-entry ledger service built with Python, FastAPI and PostgreSQL. It prov
 
 ## Quick start
 
-Requirements: Python 3.12+, uv and Docker Desktop.
+Requirements: Docker Desktop with Docker Compose.
+
+### Start the application
 
 ```powershell
-uv sync
 Copy-Item .env.example .env
-docker compose up -d
-uv run uvicorn ledger.main:app --reload
+docker compose up -d --build
 ```
 
-Open the API documentation:
+Docker Compose starts PostgreSQL, applies Alembic migrations, and starts the Ledger API.
 
-http://127.0.0.1:8000/docs
+The API is available at:
 
-Health check:
+- API: http://127.0.0.1:8001
+- Swagger UI: http://127.0.0.1:8001/docs
+- OpenAPI schema: http://127.0.0.1:8001/openapi.json
+- Health check: http://127.0.0.1:8001/health
+
+Check application health:
 
 ```powershell
-Invoke-RestMethod http://127.0.0.1:8000/health
+Invoke-RestMethod http://127.0.0.1:8001/health
 ```
+
+### Start monitoring (optional)
+
+Prometheus and Grafana are available through the `monitoring` Compose profile:
+
+```powershell
+docker compose --profile monitoring up -d
+```
+
+- Grafana: http://127.0.0.1:3000
+- Prometheus: http://127.0.0.1:9090
+
+### Stop the application
+
+```powershell
+docker compose down
+```
+
+PostgreSQL data is preserved in a named Docker volume. To remove the database volume as well, use `docker compose down -v` (this permanently deletes local database data).
 
 ## Guarantees and invariants
 
